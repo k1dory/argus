@@ -26,7 +26,7 @@ import { safeQuery } from "@/lib/clickhouse";
 import { unblockIpAction } from "@/lib/incident-actions";
 import { ROLE_RANK } from "@/lib/shared/incidents";
 import { closingEvent, incidentMarkdown } from "@/lib/shared/incident-wiki";
-import { attackHref, changeVerb, formatWhen, incidentTechniques, nextAction, plainTags, plural, reactionView } from "@/lib/shared/incident-view";
+import { attackHref, changeVerb, formatWhen, isIpLiteral, respondModeLabel, incidentTechniques, nextAction, plainTags, plural, reactionView } from "@/lib/shared/incident-view";
 import { parseSimilarLine } from "@/lib/shared/incident-lines";
 import { toDtParam } from "@/lib/shared/filters";
 import { fmtNum, formatTs, toDate } from "@/lib/shared/time";
@@ -104,12 +104,16 @@ export default async function IncidentPage({ params }: PageProps<"/incidents/[id
   const takenAt = [...changes].filter((c) => c.kind === "take").sort((a, b) => a.revision - b.revision)[0]?.changed_at ?? firstResponse;
   const reaction = !hr.ok && !fr.ok ? null : reactionView(inc, takenAt, now, (d) => `${formatWhen(d, now)} UTC`);
   const action = nextAction(inc, session.user, canEdit);
-  // Журнал вокруг инцидента: кто, где, с запасом в 5 минут по краям цепочки.
+  // Журнал вокруг инцидента: где и когда, с запасом в 5 минут по краям цепочки.
+  // actor_name инцидента — ключ группировки правила (логин, а у перебора — src.ip),
+  // а не обязательно actor_name событий: actor:<ключ> терял бы исходные события.
+  // Поэтому при известном узле — только узел и время; без узла — адрес как src:,
+  // остальное как actor:.
   const firstMs = toDate(inc.first_ts)?.getTime();
   const lastMs = toDate(inc.last_ts)?.getTime() ?? firstMs;
   const journal = new URLSearchParams();
-  if (inc.actor_name) journal.set("q", `actor:${inc.actor_name}`);
   if (inc.node) journal.set("host", inc.node);
+  else if (inc.actor_name) journal.set("q", `${isIpLiteral(inc.actor_name) ? "src" : "actor"}:${inc.actor_name}`);
   if (firstMs !== undefined && lastMs !== undefined) {
     journal.set("from", toDtParam(firstMs - 5 * 60_000));
     journal.set("to", toDtParam(lastMs + 5 * 60_000));
@@ -119,7 +123,7 @@ export default async function IncidentPage({ params }: PageProps<"/incidents/[id
   const span = formatTs(inc.first_ts) === formatTs(inc.last_ts) ? `${formatTs(inc.first_ts, "time")} UTC, ${formatWhen(inc.first_ts, now).split(",")[0]}`
     : sameDay ? `${formatTs(inc.first_ts, "time")} – ${formatTs(inc.last_ts, "time")} UTC, ${formatWhen(inc.first_ts, now).split(",")[0]}`
     : `${formatWhen(inc.first_ts, now)} – ${formatWhen(inc.last_ts, now)} UTC`;
-  const respondMode = respond?.error ? "движок недоступен" : respond?.mode === "ips" ? "автоблокировка включена" : respond?.mode === "simulate" ? "имитация: адреса не блокируются" : "только наблюдение";
+  const respondMode = respondModeLabel(respond);
 
   return (
     <IncidentActionBoundary id={inc.incident_id} revision={`${inc.updated_at}|${comments.length}|${changes.length}`}>

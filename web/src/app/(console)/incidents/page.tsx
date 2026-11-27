@@ -261,19 +261,21 @@ function QueueTiles({ stats, withScans }: { stats: Stats; withScans: boolean }) 
     const scan = stats.scans[key];
     return { value: withScans ? own + scan : own, scanSub: !withScans && scan > 0 ? `ещё ${fmtNum(scan)} в сканах снаружи` : undefined };
   };
+  // Ссылки плиток сохраняют режим, в котором считались: со сканами по одному — и в очереди они.
+  const scope = withScans ? "&scans=list" : "";
   const crit = tile("criticalOpen");
   const over = tile("overdue");
   const free = tile("unassigned");
   const mine = tile("mine");
   return (
     <div className="grid grid-cols-2 gap-4 lg:grid-cols-4 lg:gap-6">
-      <StatTile label="Критических открытых" value={fmtNum(crit.value)} href="/incidents?queue=open&level=critical" tone={crit.value > 0 ? "err" : undefined}
+      <StatTile label="Критических открытых" value={fmtNum(crit.value)} href={`/incidents?queue=open&level=critical${scope}`} tone={crit.value > 0 ? "err" : undefined}
         sub={crit.scanSub ?? (crit.value > 0 ? "требуют внимания сейчас" : "нет")} />
-      <StatTile label="Просрочено реакций" value={fmtNum(over.value)} href="/incidents?queue=overdue" tone={over.value > 0 ? "err" : undefined} hint={SLA_HINT}
+      <StatTile label="Просрочено реакций" value={fmtNum(over.value)} href={`/incidents?queue=overdue${scope}`} tone={over.value > 0 ? "err" : undefined} hint={SLA_HINT}
         sub={over.scanSub ?? "никто не взял в срок"} />
-      <StatTile label="Без ответственного" value={fmtNum(free.value)} href="/incidents?queue=unassigned" tone={free.value > 0 ? "warn" : undefined}
+      <StatTile label="Без ответственного" value={fmtNum(free.value)} href={`/incidents?queue=unassigned${scope}`} tone={free.value > 0 ? "warn" : undefined}
         sub={free.scanSub ?? "открытые, никто не взял"} />
-      <StatTile label="Мои" value={fmtNum(mine.value)} href="/incidents?queue=mine" tone={mine.value > 0 ? "info" : undefined}
+      <StatTile label="Мои" value={fmtNum(mine.value)} href={`/incidents?queue=mine${scope}`} tone={mine.value > 0 ? "info" : undefined}
         sub="открытые, где я ответственный" />
     </div>
   );

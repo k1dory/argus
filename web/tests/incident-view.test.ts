@@ -2,7 +2,7 @@
 // формата, срок реакции без выдуманной просрочки, главное действие, срочность.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { formatSpan, formatWhen, incidentTechniques, incidentUrgency, nextAction, plainTags, plural, reactionView } from "../src/lib/shared/incident-view";
+import { formatSpan, formatWhen, incidentTechniques, incidentUrgency, isIpLiteral, nextAction, plainTags, plural, reactionView, respondModeLabel } from "../src/lib/shared/incident-view";
 
 const NOW = new Date("2026-10-29T12:00:00Z");
 
@@ -49,4 +49,24 @@ test("подписи: склонение, длительность, момент
   assert.equal(formatWhen("2026-10-28 13:09:00", NOW), "вчера, 13:09");
   assert.equal(formatWhen("2026-09-01 08:00:00", NOW), "1 сен, 08:00");
   assert.equal(formatWhen("2025-09-01 08:00:00", NOW), "1 сен 2025, 08:00");
+});
+
+test("PR129: эскалированный или ждущий владельца без take — ожидание реакции, а не «В работе»", () => {
+  const created = "2026-10-29 06:00:00";
+  const esc = reactionView({ created_at: created, level: "critical", status: "escalated", owner: "" }, null, NOW)!;
+  assert.equal(esc.tone, "err");
+  assert.match(esc.text, /^Ещё никто не взял · реакция до .* — просрочено на 5 ч/);
+  const wait = reactionView({ created_at: created, level: "critical", status: "waiting_owner", owner: "anna" }, null, NOW)!;
+  assert.match(wait.text, /^Ждёт, когда возьмёт anna/);
+  const obs = reactionView({ created_at: created, level: "critical", status: "observing", owner: "anna" }, null, NOW)!;
+  assert.match(obs.text, /^Под наблюдением у anna · время взятия не записано/);
+});
+
+test("PR129: режим реагирования — ips без исполнителей не «автоблокировка включена»; адрес как ключ", () => {
+  assert.equal(respondModeLabel({ mode: "ips", enabled: true }), "автоблокировка включена");
+  assert.equal(respondModeLabel({ mode: "ips", enabled: false }), "исполнители блокировки не настроены");
+  assert.equal(respondModeLabel({ mode: "ips", enabled: true, error: "движок недоступен" }), "движок недоступен");
+  assert.equal(respondModeLabel(null), "движок недоступен");
+  assert.equal(respondModeLabel({ mode: "simulate", enabled: true }), "имитация: адреса не блокируются");
+  assert.deepEqual(["203.0.113.5", "2001:db8::1", "::ffff:1.2.3.4", "root", "exporter-1", "999.1.1.1", "dead:beef"].map(isIpLiteral), [true, true, true, false, false, false, true]);
 });

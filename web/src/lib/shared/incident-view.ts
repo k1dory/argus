@@ -71,6 +71,9 @@ export function incidentUrgency(row: Row, now: Date = new Date()): "overdue" | "
   return "normal";
 }
 
+/** Статусы, в которых инцидент ждёт, что его возьмут (take ещё не было). */
+const AWAITING = new Set(["new", "escalated", "waiting_owner"]);
+
 export type ReactionView = { text: string; tone: "err" | "warn" | "ok" | "muted" };
 
 /**
@@ -103,8 +106,18 @@ export function reactionView(
       : { text: `${due} — осталось ${formatSpan(-late)}`, tone: "warn" };
   }
   if (isFinalStatus(inc.status)) return { text: "Время взятия в работу не записано", tone: "muted" };
-  // В работе, но take не записан: просрочку утверждать нельзя — сказать честно.
-  const who = inc.owner ? `В работе у ${inc.owner}` : "В работе";
+  // Эскалация (движок создаёт критические сразу так) и «ждёт владельца» — инцидент
+  // ещё никто не взял: это ожидание реакции, а не работа без записи.
+  if (AWAITING.has(inc.status)) {
+    const late = now.getTime() - deadline.getTime();
+    const head = inc.status === "waiting_owner" && inc.owner ? `Ждёт, когда возьмёт ${inc.owner}` : "Ещё никто не взял";
+    return late > 0
+      ? { text: `${head} · ${due.toLowerCase()} — просрочено на ${formatSpan(late)}`, tone: "err" }
+      : { text: `${head} · ${due.toLowerCase()} — осталось ${formatSpan(-late)}`, tone: "warn" };
+  }
+  // В работе или наблюдении, но take не записан: просрочку утверждать нельзя — сказать честно.
+  const state = inc.status === "observing" ? "Под наблюдением" : "В работе";
+  const who = inc.owner ? `${state} у ${inc.owner}` : state;
   return { text: `${who} · время взятия не записано, срок реакции был до ${fmt(deadline)}`, tone: "muted" };
 }
 
@@ -144,4 +157,23 @@ export function formatWhen(value: string | Date | null | undefined, now: Date = 
   const months = ["янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"];
   const year = d.getUTCFullYear() === now.getUTCFullYear() ? "" : ` ${d.getUTCFullYear()}`;
   return `${d.getUTCDate()} ${months[d.getUTCMonth()]}${year}, ${hm}`;
+}
+
+/** IPv4 или IPv6 литералом (ключ группировки правила по src.ip). */
+export function isIpLiteral(s: string): boolean {
+  const v = s.trim();
+  if (/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.test(v)) return v.split(".").every((o) => Number(o) <= 255);
+  return v.includes(":") && /^[0-9a-f:.]+$/i.test(v) && v.split("::").length <= 2;
+}
+
+/**
+ * Подпись режима реагирования в карточке. mode=ips без исполнителей (enabled=false)
+ * — движок откажет в блокировке, поэтому это не «автоблокировка включена».
+ */
+export function respondModeLabel(r: { mode?: string; enabled?: boolean; error?: string } | null | undefined): string {
+  if (!r || r.error) return "движок недоступен";
+  if (!r.enabled) return "исполнители блокировки не настроены";
+  if (r.mode === "ips") return "автоблокировка включена";
+  if (r.mode === "simulate") return "имитация: адреса не блокируются";
+  return "только наблюдение";
 }
