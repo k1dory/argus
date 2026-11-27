@@ -15,7 +15,7 @@ import { requirePageSession } from "@/lib/auth";
 import { safeQuery } from "@/lib/clickhouse";
 import { eventsRecent, sourcesHealthReport, STALE_SOURCES_LIMIT, type EventRow, type SourceHealth } from "@/lib/argus-queries";
 import { describeThreshold, RHYTHM_WINDOW_DAYS } from "@/lib/shared/source-health";
-import { flowText, parseSourceStatus, sourceStatusPhrase, splitByStatus, type SourceStatusKey } from "@/lib/shared/source-status";
+import { flowText, outcomeText, parseSourceStatus, sourceStatusPhrase, splitByStatus, type SourceStatusKey } from "@/lib/shared/source-status";
 import { countOf, SOURCES_FORMS } from "@/lib/shared/plural";
 import { fmtNum, formatTs } from "@/lib/shared/time";
 import { groupFeedByDay } from "@/lib/shared/feed";
@@ -86,7 +86,10 @@ function SourcesBody({
 }) {
   const now = new Date();
   const all = splitByStatus(health);
-  const silentTotal = all.silent.length + omitted;
+  // omitted — источники без событий дольше часа сверх предела выдачи. Их ритм не
+  // проверялся (ежедневный источник два часа без событий — не молчит), поэтому в
+  // «молчащие» они не записываются: отдельный счётчик «не проверены».
+  const silentTotal = all.silent.length;
   const total = health.length + omitted;
   const eps = health.reduce((a, h) => a + h.eps_60s, 0);
   const classes = new Set(health.map((h) => h.source_class));
@@ -111,7 +114,7 @@ function SourcesBody({
           value={`${fmtNum(silentTotal)} из ${fmtNum(total)}`}
           tone={total === 0 ? "warn" : silentTotal > 0 ? "err" : "ok"}
           href={patchHref("/sources", sp, { status: "silent" })}
-          sub={total === 0 ? "источников ещё нет" : silentTotal > 0 ? "дольше своего обычного ритма" : "все в своём ритме"}
+          sub={total === 0 ? "источников ещё нет" : omitted > 0 ? `ещё ${fmtNum(omitted)} давно без событий не проверены` : silentTotal > 0 ? "дольше своего обычного ритма" : "все в своём ритме"}
         />
         <StatTile
           label="Работают"
@@ -140,7 +143,7 @@ function SourcesBody({
       <Panel label="Источники" meta={source ? undefined : "нажмите на источник, чтобы увидеть его события"}>
         {omitted > 0 && (
           <p className="mb-3 text-sm text-[var(--status-warn)]" role="status">
-            Замолчавших источников больше {fmtNum(STALE_SOURCES_LIMIT)}: ещё {fmtNum(omitted)} давно молчащих не показаны.
+            Источников без событий дольше часа больше {fmtNum(STALE_SOURCES_LIMIT)}: ещё {fmtNum(omitted)} самых давно тихих не показаны, их ритм не проверен.
           </p>
         )}
         <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
@@ -273,7 +276,6 @@ function SourceRow({ h, active, sp, now }: { h: SourceHealth; active: boolean; s
   );
 }
 
-const OUTCOME_TEXT: Record<string, string> = { success: "успех", ok: "успех", failure: "отказ", fail: "отказ", denied: "отказ", error: "ошибка" };
 const SEV_LABEL: Record<string, string> = { err: "критичная", warn: "высокая", neutral: "средняя", muted: "низкая" };
 
 function SourceFeed({ source, events, ranges, sp, now }: { source: string; events: EventRow[]; ranges: SourceRanges; sp: SearchParamsLike; now: Date }) {
@@ -306,7 +308,7 @@ function SourceFeed({ source, events, ranges, sp, now }: { source: string; event
               {g.items.map((e, i) => {
                 const tone = severityTone(SEVERITY.events, e.severity);
                 const hot = tone === "err" || tone === "warn";
-                const outcome = OUTCOME_TEXT[e.outcome?.toLowerCase()] ?? "";
+                const outcome = outcomeText(e.outcome);
                 const target = e.object || (e.dst_ip ? `${e.dst_ip}:${e.dst_port}` : e.src_ip);
                 const lag = Math.abs((Date.parse(e.received_at.replace(" ", "T") + "Z") - Date.parse(e.ts.replace(" ", "T") + "Z")) / 60000);
                 return (

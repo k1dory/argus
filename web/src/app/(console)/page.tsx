@@ -105,7 +105,10 @@ async function SiemOverview({ range }: { range: RangeKey }) {
   const now = new Date();
   const sources = health.sources;
   const silent = splitByStatus(sources).silent;
-  const silentTotal = silent.length + health.omitted;
+  // health.omitted — тихие дольше часа сверх предела выдачи, их ритм не проверен:
+  // в «молчащие» не записываем, показываем отдельно («не проверены»).
+  const silentTotal = silent.length;
+  const unchecked = health.omitted;
   const sourcesTotal = sources.length + health.omitted;
   const eventsTotal = classes.reduce((a, c) => a + c.count, 0);
   const eps = sources.reduce((a, h) => a + h.eps_60s, 0);
@@ -118,6 +121,7 @@ async function SiemOverview({ range }: { range: RangeKey }) {
         engineCheckedAt={engine.checkedAt}
         silent={silent}
         silentTotal={silentTotal}
+        unchecked={unchecked}
         sourcesTotal={sourcesTotal}
         intakeStopped={sources.length > 0 && eps === 0}
         escalated={inc.escalated}
@@ -154,7 +158,7 @@ async function SiemOverview({ range }: { range: RangeKey }) {
           value={`${fmtNum(silentTotal)} / ${fmtNum(sourcesTotal)}`}
           tone={sourcesTotal === 0 ? "warn" : silentTotal > 0 ? "err" : "ok"}
           href="/sources?status=silent"
-          sub={sourcesTotal === 0 ? "источников ещё нет" : silentTotal > 0 ? "дольше своего обычного ритма" : "все шлют события в своём ритме"}
+          sub={sourcesTotal === 0 ? "источников ещё нет" : unchecked > 0 ? `ещё ${fmtNum(unchecked)} давно без событий не проверены` : silentTotal > 0 ? "дольше своего обычного ритма" : "все шлют события в своём ритме"}
         />
       </div>
 
@@ -175,12 +179,14 @@ const incidentMeta = (i: IncidentRow): string[] => [i.actor_name, i.node, i.sour
  * Нет проблем — одна строка «Всё в порядке».
  */
 function Attention({
-  engineDown, engineCheckedAt, silent, silentTotal, sourcesTotal, intakeStopped, escalated, critical, criticalTotal, now,
+  engineDown, engineCheckedAt, silent, silentTotal, unchecked, sourcesTotal, intakeStopped, escalated, critical, criticalTotal, now,
 }: {
   engineDown: boolean;
   engineCheckedAt: number;
   silent: SourceHealth[];
   silentTotal: number;
+  /** Тихие дольше часа сверх предела выдачи — ритм не проверен. */
+  unchecked: number;
   sourcesTotal: number;
   intakeStopped: boolean;
   escalated: number;
@@ -207,6 +213,12 @@ function Attention({
       <FeedRow key="silent" icon={RadioTower} flagged title={`Молчат ${fmtNum(silentTotal)} из ${countOf(sourcesTotal, SOURCES_FORMS)}`}
         meta={["дольше своего обычного ритма", longest ? `дольше всех — ${longest.source}, ${sourceStatusPhrase(longest).head.toLowerCase()}` : null]}
         href="/sources?status=silent" linkTitle="Молчащие источники" />,
+    );
+  }
+  if (unchecked > 0) {
+    rows.push(
+      <FeedRow key="unchecked" icon={RadioTower} tone="warn" title={`Ещё ${countOf(unchecked, SOURCES_FORMS)} давно без событий — ритм не проверен`}
+        meta={["в список не вошли: тихих дольше часа больше предела выдачи"]} href="/sources" linkTitle="Источники" />,
     );
   }
   if (escalated > 0) {

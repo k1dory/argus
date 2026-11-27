@@ -1,7 +1,7 @@
 // Страница «Источники» и «Обзор»: группы «Молчат / Работают», фраза статуса, склонение.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { flowText, parseSourceStatus, sourceStatusPhrase, splitByStatus } from "../src/lib/shared/source-status";
+import { flowText, outcomeText, parseSourceStatus, sourceStatusPhrase, splitByStatus } from "../src/lib/shared/source-status";
 import { countOf, plural, SOURCES_FORMS } from "../src/lib/shared/plural";
 
 const row = (alive: number, silent_for_sec: number, rhythm_sec: number | null = 30) => ({ alive, silent_for_sec, rhythm_sec, eps_60s: 0, events_1h: 0 });
@@ -31,4 +31,13 @@ test("склонение: 1 источник, 3 источника, 11 исто�
   assert.equal(plural(11, SOURCES_FORMS), "источников");
   assert.equal(plural(77, SOURCES_FORMS), "источников");
   assert.equal(plural(21, SOURCES_FORMS), "источник");
+});
+
+test("исход события: allow и deny различаются, незнакомый — как есть, пустой — пусто", () => {
+  assert.equal(outcomeText("allow"), "разрешено");
+  assert.equal(outcomeText("deny"), "запрещено");
+  assert.equal(outcomeText("FAILURE"), "отказ");
+  assert.equal(outcomeText("quarantine"), "quarantine");
+  assert.equal(outcomeText(""), "");
+  assert.equal(outcomeText(undefined), "");
 });

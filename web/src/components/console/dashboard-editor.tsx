@@ -91,7 +91,12 @@ export function DashboardEditor({ initial }: { initial: DashboardSpec }) {
   useEffect(() => {
     if (state.ok) {
       toast.success("Дашборд сохранён");
-      guardSaved();
+      // «Сохранить и уйти»: уходим, только если сохранён ровно текущий вид. Правки,
+      // сделанные пока шёл запрос, не сохранены — остаёмся, диалог спросит снова.
+      if (dirty) {
+        cancelAfterSave();
+        if (guard.pendingAfterSave) toast("Пока шло сохранение, появились новые правки — они ещё не сохранены");
+      } else guardSaved();
     } else if (state.error) cancelAfterSave();
   }, [state]); // eslint-disable-line react-hooks/exhaustive-deps
 

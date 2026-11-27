@@ -39,3 +39,19 @@ export function splitByStatus<T extends Row>(rows: readonly T[]): { silent: T[];
   const alive = rows.filter((r) => Boolean(r.alive));
   return { silent, alive };
 }
+
+const OUTCOME_TEXT: Record<string, string> = {
+  success: "успех", ok: "успех",
+  failure: "отказ", fail: "отказ", denied: "отказ", error: "ошибка",
+  // WAF и сетевые фильтры: allow — пропущено, deny/block — запрещено (Coraza: http.attack · allow/deny).
+  allow: "разрешено", allowed: "разрешено", pass: "разрешено", permit: "разрешено",
+  deny: "запрещено", block: "запрещено", blocked: "запрещено", drop: "запрещено", reject: "запрещено",
+  unknown: "неизвестно",
+};
+
+/** Исход события словами; незнакомое значение — как есть, чтобы разные исходы не сливались в один вид. */
+export function outcomeText(outcome: string | null | undefined): string {
+  const v = (outcome ?? "").trim();
+  if (!v) return "";
+  return OUTCOME_TEXT[v.toLowerCase()] ?? v;
+}
