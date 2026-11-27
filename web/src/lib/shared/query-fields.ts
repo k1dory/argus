@@ -3,6 +3,8 @@
 // подписей полей в детали события. Таблица колонок и типов — в lib/search
 // (INDEXES); тест сверяет, что набор имён там и здесь один и тот же.
 
+import { parseQuery } from "./search-query";
+
 export type QueryField = { field: string; label: string; example: string };
 
 export const QUERY_FIELDS: Record<"events" | "alerts", QueryField[]> = {
@@ -44,15 +46,31 @@ export const QUERY_FIELDS: Record<"events" | "alerts", QueryField[]> = {
   ],
 };
 
-/** Операторы языка — для шпаргалки; пример кликабелен и дописывается в запрос. */
-export const QUERY_OPERATORS: { op: string; label: string; example: string }[] = [
-  { op: "слово", label: "слово где угодно в событии", example: "sshd" },
-  { op: "-", label: "исключить условие", example: "-outcome:allow" },
-  { op: "*", label: "маска", example: "src:10.20.*" },
-  { op: '"…"', label: "точная фраза или значение с пробелом", example: 'object:"/etc/passwd"' },
-  { op: ">= <=", label: "сравнение чисел", example: "severity>=5" },
-  { op: "!=", label: "не равно", example: "outcome!=success" },
-];
+export type QueryOperator = { op: string; label: string; example: string };
+
+/**
+ * Операторы языка — для шпаргалки; пример кликабелен и дописывается в запрос.
+ * Примеры — по индексу: поле событий в поиске по алертам Wazuh дало бы
+ * «неизвестное поле». Тест прогоняет каждый пример через разбор поиска.
+ */
+export const QUERY_OPERATORS: Record<"events" | "alerts", QueryOperator[]> = {
+  events: [
+    { op: "слово", label: "слово где угодно в событии", example: "sshd" },
+    { op: "-", label: "исключить условие", example: "-outcome:allow" },
+    { op: "*", label: "маска", example: "src:10.20.*" },
+    { op: '"…"', label: "точная фраза или значение с пробелом", example: 'object:"/etc/passwd"' },
+    { op: ">= <=", label: "сравнение чисел", example: "severity>=5" },
+    { op: "!=", label: "не равно", example: "outcome!=success" },
+  ],
+  alerts: [
+    { op: "слово", label: "слово где угодно в алерте", example: "sshd" },
+    { op: "-", label: "исключить условие", example: "-group:syscheck" },
+    { op: "*", label: "маска", example: "srcip:10.0.*" },
+    { op: '"…"', label: "точная фраза или значение с пробелом", example: 'desc:"brute force"' },
+    { op: ">= <=", label: "сравнение чисел", example: "level>=10" },
+    { op: "!=", label: "не равно", example: "agent!=web-01" },
+  ],
+};
 
 /** Подпись поля по имени в запросе (attr.<ключ> — «атрибут <ключ>»). */
 export function queryFieldLabel(index: "events" | "alerts", field: string): string {
@@ -60,8 +78,16 @@ export function queryFieldLabel(index: "events" | "alerts", field: string): stri
   return QUERY_FIELDS[index].find((f) => f.field === field)?.label ?? field;
 }
 
-/** Дописать пример из шпаргалки к запросу: через пробел, без повторов. */
+/**
+ * Дописать пример из шпаргалки к запросу: в конец через пробел, исходный текст
+ * не трогаем (пробелы внутри кавычек — часть искомого литерала). Если все
+ * условия примера в запросе уже есть — запрос как есть.
+ */
 export function addQueryTerm(q: string, term: string): string {
-  const parts = q.trim().split(/\s+/).filter(Boolean);
-  return parts.includes(term) ? q : [...parts, term].join(" ");
+  const have = parseQuery(q).map(termKey);
+  if (parseQuery(term).every((t) => have.includes(termKey(t)))) return q;
+  const head = q.replace(/\s+$/, "");
+  return head ? `${head} ${term}` : term;
 }
+
+const termKey = (t: unknown): string => JSON.stringify(t);

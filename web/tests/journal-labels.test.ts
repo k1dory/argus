@@ -25,6 +25,11 @@ test("словарь действий: фраза по исходу, прави�
   assert.equal(outcomeWord("failure"), "неудача");
   assert.equal(outcomeWord("unknown"), "");
   assert.ok(isBadOutcome("deny") && !isBadOutcome("allow"));
+  // Значения источника — не ключи прототипа: строка, а не Object.prototype.
+  assert.equal(outcomeWord("__proto__"), "__proto__");
+  assert.equal(outcomeWord("constructor"), "constructor");
+  assert.deepEqual(actionTitle("constructor"), { title: "constructor", known: false });
+  assert.deepEqual(actionTitle("__proto__", "toString"), { title: "__proto__", known: false });
 });
 
 test("важность строки — по порогам шкалы событий", () => {

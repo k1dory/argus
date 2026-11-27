@@ -86,7 +86,7 @@ export function QuerySyntaxHelp({ index, onPick }: { index: "events" | "alerts";
             <section aria-label="Операторы">
               <h3 className="mb-1.5 text-[12px] font-medium text-[var(--text-tertiary)]">Операторы</h3>
               <ul className="flex flex-col text-[12px]">
-                {QUERY_OPERATORS.map((o) => (
+                {QUERY_OPERATORS[index].map((o) => (
                   <li key={o.op} className="border-t border-[var(--border)] py-1">
                     <div className="flex items-baseline gap-2">
                       <span className="w-12 shrink-0 font-mono text-foreground">{o.op}</span>

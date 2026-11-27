@@ -34,9 +34,9 @@ export default async function JournalPage({ searchParams }: PageProps<"/events">
   if (f.to) exportQs.set("to", f.to);
   const exportName = `argus-journal-${new Date().toISOString().slice(0, 10)}`;
 
-  const sums = r.ok ? r.data.series.reduce((a, b) => ({ critical: a.critical + Number(b.critical), high: a.high + Number(b.high) }), { critical: 0, high: 0 }) : { critical: 0, high: 0 };
-  const important = sums.critical + sums.high;
-  const importantOnly = (f.sev ?? 0) >= SEVERITY.events.high;
+  // Счётчики вкладок — по их целевым фильтрам (lib/journal, tabs), а не по текущей выдаче.
+  const tabs = r.ok ? r.data.tabs : { all: 0, important: 0 };
+  const tabCurrent = f.sevMax === undefined && f.sev === SEVERITY.events.high ? "important" : f.sev === undefined && f.sevMax === undefined ? "all" : "";
   const capLimit = r.ok ? r.data.pageSize * JOURNAL_MAX_PAGE : 0;
   const capped = r.ok && r.data.total > capLimit;
   const sourcesN = r.ok ? r.data.options.sources.length : 0;
@@ -108,9 +108,9 @@ export default async function JournalPage({ searchParams }: PageProps<"/events">
             <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-[var(--border)] px-4 py-3">
               <FilterTabs
                 label="Фильтр ленты"
-                current={importantOnly ? "important" : "all"}
-                flag={{ key: "important", label: "Только важное", count: important, icon: TriangleAlert, href: journalHref(f, { sev: SEVERITY.events.high, sevMax: undefined }) }}
-                items={[{ key: "all", label: "Все", count: r.data.total, href: journalHref(f, { sev: undefined, sevMax: undefined }) }]}
+                current={tabCurrent}
+                flag={{ key: "important", label: "Только важное", count: tabs.important, icon: TriangleAlert, href: journalHref(f, { sev: SEVERITY.events.high, sevMax: undefined }) }}
+                items={[{ key: "all", label: "Все", count: tabs.all, href: journalHref(f, { sev: undefined, sevMax: undefined }) }]}
               />
               <span className="text-[12px] text-[var(--text-tertiary)]">важное — серьёзность от {SEVERITY.events.high} из {SEVERITY_MAX.events}</span>
               {capped && (

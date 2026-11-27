@@ -185,6 +185,16 @@ function EventRow({ e, open, fresh, incidents, filters, engineUp, onToggle }: { 
   const outcome = outcomeWord(e.outcome);
   const bad = isBadOutcome(e.outcome);
   const time = formatTs(e.time, "time");
+  // Доступное имя заменяет содержимое кнопки — в нём весь контекст строки
+  // (исход, серьёзность, кто/хост/источник, инцидент), иначе две одинаковые
+  // по действию и секунде строки для скринридера неразличимы.
+  const label = [
+    `${open ? "Свернуть" : "Раскрыть"} событие ${time} — ${title}`,
+    outcome,
+    e.severity > 0 ? `серьёзность ${e.severity}` : "",
+    metaParts(e, false).join(", "),
+    incidents.length > 0 ? `инцидент ${incidents.map((i) => i.incident_id).join(", ")}` : "",
+  ].filter(Boolean).join("; ");
   const toneVar = imp === "err" ? "var(--status-err)" : imp === "warn" ? "var(--status-warn)" : undefined;
   return (
     <li
@@ -200,7 +210,7 @@ function EventRow({ e, open, fresh, incidents, filters, engineUp, onToggle }: { 
         type="button"
         aria-expanded={open}
         aria-controls={`ev-${e.id}`}
-        aria-label={`${open ? "Свернуть" : "Раскрыть"} событие ${time} — ${title}`}
+        aria-label={label}
         onClick={onToggle}
         className={cn(
           "flex w-full min-w-0 items-center gap-3 rounded-md px-3 py-2 text-left transition-colors focus-visible:outline-offset-[-2px]",

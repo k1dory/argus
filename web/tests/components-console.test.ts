@@ -357,7 +357,7 @@ test("journal: гистограмма с подписями и ссылками 
   assert.match(ft, /login failure · root · bastion/, "сырые значения — второй строкой");
   assert.match(ft, /INC-7/);
   assert.equal((f.match(/data-importance="err"/g) ?? []).length, 1, "критичная строка подсвечена, обычная — нет");
-  assert.match(f, /aria-label="Раскрыть событие 10:00:00 — Неудачный вход"/, "вся строка — кнопка с понятной подписью");
+  assert.match(f, /aria-label="Раскрыть событие 10:00:00 — Неудачный вход; неудача; серьёзность 9; root, bastion, \/etc\/passwd, linux\.auth; инцидент INC-7"/, "вся строка — кнопка, в подписи весь контекст строки");
   assert.match(ft, /root/);
   assert.match(ft, /\/etc\/passwd/);
   assert.match(f, /status-err|text-err/, "серьёзность 9 — критичный тон");

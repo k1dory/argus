@@ -53,6 +53,15 @@ export const ACTION_LABELS: Record<string, Phrase> = {
   "gitlab.project_access_token_revoked": "Отозван токен проекта GitLab",
 };
 
+/**
+ * Значение словаря только по собственному ключу: action и outcome приходят от
+ * источника как есть, и «__proto__» / «constructor» иначе вернули бы
+ * Object.prototype — объект в React child и падение всей ленты.
+ */
+function own<T>(dict: Record<string, T>, key: string): T | undefined {
+  return Object.hasOwn(dict, key) ? dict[key] : undefined;
+}
+
 const FAIL = new Set(["failure", "deny", "denied", "blocked", "block", "drop", "reject", "detected"]);
 const OK = new Set(["success", "allow", "allowed", "accept", "pass"]);
 
@@ -72,7 +81,7 @@ export const isBadOutcome = (outcome: string): boolean => FAIL.has(outcome.toLow
 export function outcomeWord(outcome: string): string {
   const o = outcome.toLowerCase();
   if (!o || o === "unknown") return "";
-  return OUTCOME_WORDS[o] ?? outcome;
+  return own(OUTCOME_WORDS, o) ?? outcome;
 }
 
 /**
@@ -83,7 +92,7 @@ export function outcomeWord(outcome: string): string {
 export function actionTitle(action: string, outcome = ""): { title: string; known: boolean } {
   const a = action.trim();
   if (!a || a === "x") return { title: "Событие без действия", known: true };
-  const p = ACTION_LABELS[a] ?? ACTION_LABELS[a.toLowerCase()];
+  const p = own(ACTION_LABELS, a) ?? own(ACTION_LABELS, a.toLowerCase());
   if (p) {
     if (typeof p === "string") return { title: p, known: true };
     const o = outcome.toLowerCase();
