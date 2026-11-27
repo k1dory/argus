@@ -79,13 +79,15 @@ export function sightingTitle(r: { source: string; action: string; where: string
   const s = r.source.toLowerCase();
   const on = r.where ? ` на ${r.where}` : "";
   const failed = (r.fails ?? 0) > 0 && (r.fails ?? 0) >= (r.events ?? Infinity);
+  // Сначала конкретное действие, потом эвристики по источнику: identity.* от
+  // экспортёра VPN — изменение идентичности, а не подключение.
+  if (a.startsWith("identity.")) return `Идентичность: ${r.action.slice("identity.".length)}`;
   if (/logout|logoff|session\.close|disconnect/.test(a)) return `Выход${on}`;
   if (a.includes("sudo")) return `sudo${on}`;
   if (/(^|[._-])su($|[._-])/.test(a)) return `su${on}`;
   if (s.includes("vpn") || s.includes("netbird") || a.startsWith("vpn")) return `${failed ? "Неудачное подключение" : "Подключение"} к VPN${on}`;
   if (a.includes("ssh") || (a.startsWith("auth") && (s.includes("ssh") || s.includes("linux")))) return `${failed ? "Неудачный вход" : "Вход"} по SSH${on}`;
   if (a.startsWith("auth") || a.includes("login")) return `${failed ? "Неудачный вход" : "Вход"}${on || ` в ${r.source}`}`;
-  if (a.startsWith("identity.")) return `Идентичность: ${r.action.slice("identity.".length)}`;
   return `${r.action}${on}`;
 }
 

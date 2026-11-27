@@ -44,6 +44,16 @@ export function BindAliasForm({
   const [aliasKind, setAliasKind] = useState<AliasKind>(kind);
   const [aliasValue, setAliasValue] = useState(value);
   const [allHistory, setAllHistory] = useState(false);
+  // Форма живёт между переходами по ссылкам (App Router сохраняет состояние при
+  // смене query): новое значение/вид из пропсов сбрасывают введённое, иначе
+  // привязался бы прежний алиас.
+  const [seed, setSeed] = useState({ value, kind });
+  if (seed.value !== value || seed.kind !== kind) {
+    setSeed({ value, kind });
+    setAliasValue(value);
+    setAliasKind(kind);
+    setAllHistory(false);
+  }
   const [state, action, pending] = useActionState(bindAliasAction, initial);
   useEffect(() => {
     if (state.error) toast.error(state.error);
@@ -54,7 +64,9 @@ export function BindAliasForm({
   }, [state, router]);
   const q = query.trim().toLowerCase();
   // Совпадение по id или точному имени: в форму уходит id выбранной персоны.
-  const picked = personId || !q ? null : persons.find((p) => p.person_id === q) ?? persons.find((p) => p.display.trim().toLowerCase() === q) ?? null;
+  // По имени — только если оно единственное: при тёзках нужен выбор конкретного id.
+  const byName = personId || !q ? [] : persons.filter((p) => p.display.trim().toLowerCase() === q);
+  const picked = personId || !q ? null : persons.find((p) => p.person_id === q) ?? (byName.length === 1 ? byName[0] : null);
   const risk = bindRisk(aliasKind, aliasValue);
   return (
     <form action={action} className="space-y-4" aria-busy={pending || undefined}>
@@ -90,7 +102,7 @@ export function BindAliasForm({
               {persons.map((p) => <option key={p.person_id} value={p.person_id}>{p.display && p.display !== p.person_id ? p.display : undefined}</option>)}
             </datalist>
             <p id="bind-person-hint" className="min-h-4 text-xs text-muted-foreground">
-              {picked ? <span className="text-foreground">{picked.display || picked.person_id} <span className="font-mono text-[var(--text-tertiary)]">{picked.person_id}</span></span> : q ? <span className="text-[var(--status-warn)]">нет такой персоны — выберите из подсказок</span> : `${persons.length} в справочнике`}
+              {picked ? <span className="text-foreground">{picked.display || picked.person_id} <span className="font-mono text-[var(--text-tertiary)]">{picked.person_id}</span></span> : byName.length > 1 ? <span className="text-[var(--status-warn)]">{byName.length} персоны с таким именем — выберите id из подсказок</span> : q ? <span className="text-[var(--status-warn)]">нет такой персоны — выберите из подсказок</span> : `${persons.length} в справочнике`}
             </p>
           </div>
         )}

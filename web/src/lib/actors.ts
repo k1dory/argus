@@ -331,14 +331,24 @@ export type UnboundSubject = { actor_name: string; count: number; first_ts: stri
 // Системные субъекты (actor_kind system: телеметрия самого ARGUS, сторожа) людям не
 // принадлежат и в список не попадают; сервисные учётки остаются — их заводят персонами вида service.
 export async function unboundSubjects(range: ActorRange | Window, limit = 30, now = Date.now()): Promise<UnboundSubject[]> {
+  return (await unboundSubjectsPage(range, limit, now)).rows;
+}
+
+/**
+ * Учётки без владельца с признаком неполноты: more — за период их может быть
+ * больше, чем показано (нашлось больше limit или исчерпан пул кандидатов из
+ * топа по числу событий). Итог тогда — нижняя граница, а не точное число.
+ */
+export async function unboundSubjectsPage(range: ActorRange | Window, limit = 30, now = Date.now()): Promise<{ rows: UnboundSubject[]; more: boolean }> {
   const w = clampWindow(typeof range === "string" ? rangeWindow(range, now) : range);
+  const pool = Math.max(limit * 3, 30);
   const [top, aliases] = await Promise.all([
     chQuery<{ actor_name: string; count: string | number; first_ts: string; last_ts: string; sources: string[] }>(
       `SELECT actor_name, count() AS count, toString(min(ts)) AS first_ts, toString(max(ts)) AS last_ts, groupUniqArray(5)(source) AS sources
        FROM events WHERE ts >= parseDateTime64BestEffort({from:String}, 3, 'UTC') AND ts < parseDateTime64BestEffort({to:String}, 3, 'UTC')
          AND actor_name != '' AND actor_kind != 'system'
        GROUP BY actor_name ORDER BY count DESC LIMIT {limit:UInt32}`,
-      { from: chTs(w.fromMs), to: chTs(w.toMs), limit: Math.max(limit * 3, 30) },
+      { from: chTs(w.fromMs), to: chTs(w.toMs), limit: pool },
     ),
     allAliases(),
   ]);
@@ -348,9 +358,10 @@ export async function unboundSubjects(range: ActorRange | Window, limit = 30, no
     const lastMs = Date.parse(t.last_ts.replace(" ", "T") + "Z");
     const bound = subjectAliases.some((a) => aliasMatches(a, t.actor_name) && aliasActiveAt(a, lastMs));
     if (!bound) out.push({ actor_name: t.actor_name, count: Number(t.count), first_ts: t.first_ts, last_ts: t.last_ts, sources: t.sources ?? [] });
-    if (out.length >= limit) break;
+    if (out.length > limit) break;
   }
-  return out;
+  const more = out.length > limit || top.length >= pool;
+  return { rows: out.slice(0, limit), more };
 }
 
 type IncidentRaw = Omit<ActorIncident, "created_at"> & { created_s: string; actor_name: string; first_s: string };

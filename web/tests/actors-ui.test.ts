@@ -48,3 +48,13 @@ test("список: сначала инциденты, затем свежест
   assert.equal(matchesPersonTab(p("x", 0, null), "active"), false);
   assert.equal(matchesPersonTab(p("x", 0, null, "service"), "service"), true);
 });
+
+
+test("PR131: изменения алиасов от VPN не становятся подключениями", () => {
+  for (const action of ["identity.alias", "identity.alias.revoke"]) {
+    assert.equal(
+      sightingTitle({ source: "vpn.example", action, where: "", events: 1, fails: 0 }),
+      `Идентичность: ${action.slice("identity.".length)}`,
+    );
+  }
+});

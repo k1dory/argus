@@ -596,3 +596,68 @@ test("ago: задержка до гидрации не меняет началь
   const firstClientRender = html(h(ago.Ago, props));
   assert.equal(firstClientRender, server);
 });
+
+
+// Render-phase update сохраняет настоящие хуки React между двумя рендерами.
+// Вызов формы внутри Probe позволяет проверить эту смену props через имеющийся
+// SSR-рендерер; эффекты и браузерную навигацию этот тест не исполняет.
+test("PR131: повторный рендер формы отправляет новое значение и вид алиаса", () => {
+  function Probe() {
+    const [next, setNext] = React.useState(false);
+    const form = actorForms.BindAliasForm({
+      persons: [{ person_id: "i.petrov", display: "Иван Петров" }],
+      value: next ? "guest7" : "203.0.113.9",
+      kind: next ? "login" : "ip",
+      today: "2026-11-27",
+    });
+    if (!next) setNext(true);
+    return form;
+  }
+  const markup = html(h(Probe));
+  assert.match(markup, /name="value"[^>]*value="guest7"/);
+  assert.match(markup, /name="kind"[^>]*value="login"/);
+});
+
+type BindTestInput = React.ReactElement<{
+  id?: string;
+  children?: React.ReactNode;
+  onChange?: (event: { target: { value: string } }) => void;
+}>;
+
+function findBindTestInput(node: React.ReactNode, id: string): BindTestInput | null {
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      const found = findBindTestInput(child, id);
+      if (found) return found;
+    }
+    return null;
+  }
+  if (!React.isValidElement(node)) return null;
+  const element = node as BindTestInput;
+  return element.props.id === id
+    ? element
+    : findBindTestInput(element.props.children, id);
+}
+
+test("PR131: одинаковое имя не выбирает произвольного владельца", () => {
+  function Probe() {
+    const [entered, setEntered] = React.useState(false);
+    const form = actorForms.BindAliasForm({
+      persons: [
+        { person_id: "p.one", display: "Иван Петров" },
+        { person_id: "p.two", display: "Иван Петров" },
+      ],
+      value: "guest7", today: "2026-11-27",
+    });
+    if (!entered) {
+      const input = findBindTestInput(form, "bind-person");
+      assert.ok(input?.props.onChange);
+      input.props.onChange({ target: { value: "Иван Петров" } });
+      setEntered(true);
+    }
+    return form;
+  }
+  const markup = html(h(Probe));
+  assert.doesNotMatch(markup, /name="person_id"[^>]*value="p\.(?:one|two)"/,
+    "пользователь ещё не выбрал один из двух ID");
+});

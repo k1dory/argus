@@ -178,7 +178,7 @@ export default async function LookupPage({ searchParams }: PageProps<"/actors/lo
           <div className="mt-5 border-t border-border/60 pt-4">
             <h3 className="mb-3 text-[15px] text-foreground">Привязать к персоне</h3>
             {options && !options.ok ? <p className="text-sm text-muted-foreground">Список персон недоступен — попробуйте позже.</p> : (
-              <BindAliasForm persons={(options?.ok ? options.data : []).map((p) => ({ person_id: p.person_id, display: p.display }))} value={raw} kind={guess} kindGuessed />
+              <BindAliasForm key={raw} persons={(options?.ok ? options.data : []).map((p) => ({ person_id: p.person_id, display: p.display }))} value={raw} kind={guess} kindGuessed />
             )}
           </div>
         )}

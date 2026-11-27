@@ -422,3 +422,18 @@ test("список: пороги событий/инцидентов сужаю�
   assert.equal(seen[0]?.get("param_from"), "2026-10-28 00:00:00.000");
   assert.equal(seen[0]?.get("param_to"), "2026-10-29 00:00:00.000");
 });
+
+
+test("PR131: число учёток без владельца не выдаёт лимит списка за итог", async () => {
+  await auth.createSession("analyst1", "analyst");
+  routes.unshift({
+    when: (sql) => sql.includes("GROUP BY actor_name") && sql.includes("groupUniqArray(5)(source)"),
+    rows: () => Array.from({ length: 31 }, (_, i) => ({
+      actor_name: `unbound_${i}`, count: 1,
+      first_ts: TS, last_ts: TS, sources: ["linux.auth"],
+    })),
+  });
+  const text = await pageText(await actorsPage.default(props()));
+  assert.match(text, /Без владельца\D*(?:31|30\+|≥\s*30)\s+учёток/,
+    "нужен полный итог или явная нижняя граница; ровно 30 — неверно");
+});

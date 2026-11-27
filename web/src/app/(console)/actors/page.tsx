@@ -14,7 +14,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { safeQuery } from "@/lib/clickhouse";
-import { listPersons, unboundSubjects, type PersonSummary } from "@/lib/actors";
+import { listPersons, unboundSubjectsPage, type PersonSummary } from "@/lib/actors";
 import { requireActorAccess } from "@/lib/actors-access";
 import { parseActorRange, type ActorRange } from "@/lib/shared/actors";
 import { byRisk, isSharedAccount, matchesPersonTab, parsePersonTab, PERSON_TAB_LABELS, PERSON_TABS } from "@/lib/shared/actors-ui";
@@ -62,7 +62,7 @@ export default async function ActorsPage({ searchParams }: PageProps<"/actors">)
   };
 
   // Один период на всю страницу: и персоны, и учётки без владельца.
-  const [pr, ur] = await Promise.all([safeQuery(() => listPersons(window ?? range)), safeQuery(() => unboundSubjects(window ?? range))]);
+  const [pr, ur] = await Promise.all([safeQuery(() => listPersons(window ?? range)), safeQuery(() => unboundSubjectsPage(window ?? range))]);
   const all = pr.ok ? pr.data : [];
   const filtered = all.filter((p) => inRange(p.events, ranges.events) && inRange(p.incidents, ranges.incidents));
   const shown = filtered.filter((p) => matchesPersonTab(p, tab)).sort(byRisk);
@@ -72,7 +72,10 @@ export default async function ActorsPage({ searchParams }: PageProps<"/actors">)
   const withIncidents = all.filter((p) => p.incidents > 0).length;
   const services = all.filter((p) => p.kind === "service").length;
   const latest = all.filter((p) => p.last_ts).reduce<PersonSummary | null>((m, p) => (!m || (p.last_ts ?? "") > (m.last_ts ?? "") ? p : m), null);
-  const unbound = ur.ok ? ur.data : [];
+  const unbound = ur.ok ? ur.data.rows : [];
+  // Список ограничен: при неполноте итог — нижняя граница («30+»), а не точное число.
+  const unboundMore = ur.ok && ur.data.more;
+  const unboundTotal = `${fmtNum(unbound.length)}${unboundMore ? "+" : ""}`;
   const tabCount = (t: (typeof PERSON_TABS)[number]) => filtered.filter((p) => matchesPersonTab(p, t)).length;
 
   const unboundTable = (rows: typeof unbound) => (
@@ -132,6 +135,7 @@ export default async function ActorsPage({ searchParams }: PageProps<"/actors">)
               <div className="mt-3">{unboundTable(unbound.slice(UNBOUND_SHOWN))}</div>
             </details>
           )}
+          {unboundMore && <p className="text-[13px] text-muted-foreground">Показаны {fmtNum(unbound.length)} самых активных за период; учёток без владельца может быть больше.</p>}
         </div>
       )}
     </Panel>
@@ -183,7 +187,7 @@ export default async function ActorsPage({ searchParams }: PageProps<"/actors">)
             tone={withIncidents > 0 ? "err" : "ok"} sub={periodLabel} href={withIncidents > 0 ? `${url({ show: "incidents" })}#persons` : undefined}
           />
           <StatTile
-            label="Без владельца" value={ur.ok ? fmtNum(unbound.length) : "—"} unit="учёток"
+            label="Без владельца" value={ur.ok ? unboundTotal : "—"} unit="учёток"
             tone={!ur.ok ? "muted" : unbound.length > 0 ? "warn" : "ok"} sub={`в журнале ${periodLabel}`} href={unbound.length > 0 ? "#unbound" : undefined}
           />
           <StatTile
