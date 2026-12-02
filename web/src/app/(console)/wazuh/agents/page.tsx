@@ -16,7 +16,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { safeQuery } from "@/lib/clickhouse";
-import { agentsSummary } from "@/lib/queries";
+import { AGENT_ACTIVITY_LIMIT, agentsSummary } from "@/lib/queries";
 import { listAgents, type WzAgent } from "@/lib/wazuh-api";
 import { fmtNum } from "@/lib/shared/time";
 import { requirePageSession } from "@/lib/auth";
@@ -64,7 +64,8 @@ export default async function AgentsPage({ searchParams }: PageProps<"/wazuh/age
   const sort = parseAgentSort(sp.sort);
   const dir: "asc" | "desc" = sp.dir === "asc" ? "asc" : "desc";
   const [r, api] = await Promise.all([
-    safeQuery(() => agentsSummary(ranges.time, { level: ranges.level, alerts: ranges.alerts, critical: ranges.critical })),
+    // Без порогов алертов/критичных: их применяет mergeAgents к настоящим счётчикам после объединения со списком менеджера.
+    safeQuery(() => agentsSummary(ranges.time, { level: ranges.level }, AGENT_ACTIVITY_LIMIT)),
     agentsFromApi(),
   ]);
   const now = new Date();
@@ -103,7 +104,8 @@ export default async function AgentsPage({ searchParams }: PageProps<"/wazuh/age
         <StorageUnavailable reason={r.error} />
       ) : (
         <AgentsBody
-          rows={sortAgents(mergeAgents(r.data, api, { alerts: ranges.alerts, critical: ranges.critical }), sort, dir)}
+          rows={sortAgents(mergeAgents(r.data, api, { alerts: ranges.alerts, critical: ranges.critical }, r.data.length < AGENT_ACTIVITY_LIMIT), sort, dir)}
+          truncated={r.data.length >= AGENT_ACTIVITY_LIMIT}
           apiOk={api !== null}
           filtersText={filtersText}
           sort={sort}
@@ -118,6 +120,7 @@ export default async function AgentsPage({ searchParams }: PageProps<"/wazuh/age
 
 function AgentsBody({
   rows,
+  truncated,
   apiOk,
   filtersText,
   sort,
@@ -126,6 +129,7 @@ function AgentsBody({
   now,
 }: {
   rows: AgentRow[];
+  truncated: boolean;
   apiOk: boolean;
   filtersText: string;
   sort: AgentSort;
@@ -154,6 +158,12 @@ function AgentsBody({
           <p role="status" className="mb-4 rounded-md border border-[var(--status-warn)]/40 bg-[var(--status-warn)]/10 px-3 py-2 text-[13px] text-foreground">
             Статус подключения неизвестен: менеджер Wazuh не ответил. Показаны только агенты, от которых были алерты за период, —
             замолчавших и отключённых здесь сейчас не видно.
+          </p>
+        )}
+        {truncated && (
+          <p role="status" className="mb-4 rounded-md border border-[var(--status-warn)]/40 bg-[var(--status-warn)]/10 px-3 py-2 text-[13px] text-foreground">
+            Агентов с алертами больше {fmtNum(AGENT_ACTIVITY_LIMIT)}: показаны самые активные. Зарегистрированные агенты, не попавшие в
+            этот список, здесь не видны — сузьте период или поднимите порог уровня.
           </p>
         )}
         {rows.length === 0 ? (

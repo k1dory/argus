@@ -32,28 +32,33 @@ const within = (r: NumRange | undefined, v: number) => !r || ((r.min === undefin
 export const realKeepalive = (ts?: string) => (ts && !ts.startsWith("9999") ? ts : undefined);
 
 /**
- * Объединяет активность по алертам со списком агентов API. Агент без алертов
- * попадает в таблицу, если ноль проходит пороги алертов/критичных (иначе фильтр
- * «алертов ≥ 10» показывал бы молчащих). api = null — API недоступен: только
- * алертная часть, статус неизвестен.
+ * Объединяет активность по алертам со списком агентов API и только потом
+ * применяет пороги алертов/критичных — к уже настоящим счётчикам.
+ *
+ * activity — активность за окно и уровень БЕЗ порогов (иначе агент, которого
+ * отсёк HAVING, вернулся бы из API с выдуманными нулями). complete = false —
+ * активность обрезана LIMIT: зарегистрированный агент без строки активности
+ * мог просто не влезть, поэтому нулей ему не приписываем и в таблицу не
+ * добавляем (страница предупреждает об обрезке). api = null — API недоступен:
+ * только алертная часть, статус неизвестен.
  */
 export function mergeAgents(
   activity: AlertActivity[],
   api: ApiAgent[] | null,
   f: { alerts?: NumRange; critical?: NumRange } = {},
+  complete = true,
 ): AgentRow[] {
   const byName = new Map<string, AgentRow>();
   for (const a of activity) {
     byName.set(a.agent_name, { name: a.agent_name, alerts: a.alerts, critical: a.critical, rules: a.rules, lastAlert: a.last_alert });
   }
-  const zeroPasses = within(f.alerts, 0) && within(f.critical, 0);
   for (const g of api ?? []) {
     const row = byName.get(g.name);
     const reg = { id: g.id, ip: g.ip, status: g.status, keepalive: realKeepalive(g.lastKeepAlive) };
     if (row) Object.assign(row, reg);
-    else if (zeroPasses) byName.set(g.name, { name: g.name, alerts: 0, critical: 0, rules: 0, ...reg });
+    else if (complete) byName.set(g.name, { name: g.name, alerts: 0, critical: 0, rules: 0, ...reg });
   }
-  return [...byName.values()];
+  return [...byName.values()].filter((r) => within(f.alerts, r.alerts) && within(f.critical, r.critical));
 }
 
 const time = (ts?: string) => (ts ? Date.parse(ts.includes("T") ? ts : `${ts.replace(" ", "T")}Z`) || 0 : 0);

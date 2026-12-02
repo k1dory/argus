@@ -44,10 +44,20 @@ test("агенты: замолчавшие и отключённые видны,
   assert.equal(rows.find((r) => r.name === "app-01")!.status, undefined, "агент только из алертов — статус неизвестен");
 });
 
-test("агенты: порог «алертов ≥ N» не показывает молчащих; без API — только алертная часть", () => {
-  assert.deepEqual(mergeAgents(ACTIVITY, API, { alerts: { min: 10 } }).map((r) => r.name), ["web-01", "app-01"]);
+test("агенты: пороги применяются к настоящим счётчикам после объединения; без API — только алертная часть", () => {
+  // Активность приходит без порогов: пороги режут и активных, и молчащих одинаково.
+  assert.deepEqual(mergeAgents(ACTIVITY, API, { alerts: { min: 10 } }).map((r) => r.name), ["web-01"]);
+  // Верхний порог не возвращает активного агента из API с выдуманными нулями.
+  assert.deepEqual(mergeAgents(ACTIVITY, API, { critical: { max: 0 } }).map((r) => r.name).sort(), ["app-01", "db-01", "manager", "new-01"]);
+  assert.ok(!mergeAgents(ACTIVITY, API, { alerts: { max: 10 } }).some((r) => r.name === "web-01"));
   assert.deepEqual(mergeAgents(ACTIVITY, null).map((r) => r.name), ["web-01", "app-01"]);
   assert.deepEqual(sortAgents(mergeAgents(ACTIVITY, null), "alerts", "asc").map((r) => r.name), ["app-01", "web-01"]);
+});
+
+test("агенты: обрезанная активность — зарегистрированным без строки нули не приписываются", () => {
+  const rows = mergeAgents(ACTIVITY, API, {}, false);
+  assert.deepEqual(rows.map((r) => r.name), ["web-01", "app-01"]);
+  assert.equal(rows[0].status, "active", "статус из API у попавших в активность остаётся");
 });
 
 test("управление: таблица агентов — отключённые и не подключавшиеся наверху", () => {

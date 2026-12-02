@@ -5,7 +5,7 @@ import { test, before, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { installNextMocks, loadAuth } from "./_next-mock";
-import { pageText } from "./_render";
+import { html, pageText, stripTags } from "./_render";
 
 const auth = loadAuth();
 const mocks = installNextMocks();
@@ -473,4 +473,84 @@ test("правила Wazuh: список файлов; редактор файл
   assert.match(await pageText(await ruleFiles.default(props())), /Wazuh недоступен/);
   mocks.wazuh.getRuleFile = async () => { throw new WazuhApiError("boom", 500); };
   assert.match(await pageText(await ruleFile.default(props({ file: "local_rules.xml" }))), /Wazuh недоступен/);
+});
+
+
+test("PR133: верхние пороги не возвращают активных агентов с нулевыми счётчиками", async () => {
+  await auth.createSession("viewer1", "viewer");
+  const activity = [
+    { agent_name: "busy-host", alerts: "40", critical: "3", rules: "7", last_alert: NOW },
+    { agent_name: "quiet-host", alerts: "2", critical: "0", rules: "1", last_alert: NOW },
+  ];
+  mocks.wazuh.listAgents = async () => [
+    { id: "001", name: "busy-host", status: "active" },
+    { id: "002", name: "quiet-host", status: "active" },
+    { id: "003", name: "silent-host", status: "disconnected" },
+  ];
+  routes = [{
+    when: (sql) => sql.includes("uniqExact(rule_id) AS rules"),
+    rows: (p) => activity.filter((a) =>
+      within(p, "al", Number(a.alerts)) && within(p, "cr", Number(a.critical))),
+  }];
+  const scenarios: Record<string, string>[] = [{ alerts_max: "10" }, { critical_max: "0" }];
+  for (const sp of scenarios) {
+    const text = await pageText(await agents.default(props({}, sp)));
+    assert.doesNotMatch(text, /busy-host/, JSON.stringify(sp));
+    assert.match(text, /quiet-host/);
+    assert.match(text, /silent-host/, "агент действительно без алертов остаётся видимым");
+    assert.match(text, /Агенты · 2(?!\d)/);
+  }
+});
+
+test("PR133: LIMIT активности не превращает 1001-го агента в молчащего", async () => {
+  await auth.createSession("viewer1", "viewer");
+  const activity = Array.from({ length: 1001 }, (_, i) => ({
+    agent_name: "limit-host-" + i, alerts: String(1001 - i),
+    critical: "1", rules: "1", last_alert: NOW,
+  }));
+  mocks.wazuh.listAgents = async () => activity.map((a, i) => ({
+    id: String(i + 1), name: a.agent_name, status: "active",
+  }));
+  routes = [{
+    when: (sql) => sql.includes("uniqExact(rule_id) AS rules"),
+    rows: (p) => activity.slice(0, Number(p.get("param_limit") ?? activity.length)),
+  }];
+  const tree = await agents.default(props({}, { sort: "alerts", dir: "desc" }));
+  const markup = html(tree as Parameters<typeof html>[0], "/wazuh/agents");
+  const row = [...markup.matchAll(/<tr\b[^>]*>[\s\S]*?<\/tr>/g)]
+    .find(([tag]) => tag.includes("limit-host-1000"));
+  assert.ok(row, "зарегистрированный агент должен присутствовать");
+  const cells = [...row[0].matchAll(/<td\b[^>]*>([\s\S]*?)<\/td>/g)]
+    .map((m) => stripTags(m[1]));
+  assert.deepEqual(cells.slice(3, 6), ["1", "1", "1"], "алерты, критичные, правила");
+});
+
+test("PR133: при сокращении раунда политик остаётся путь к результатам", async () => {
+  await auth.createSession("viewer1", "viewer");
+  let total = 160;
+  const verdicts = Array.from({ length: total }, (_, i) => ({
+    evaluated_at: NOW, entity_type: "agent", entity_id: String(i),
+    entity_name: "policy-host-" + i, policy: "wazuh/agent",
+    compliant: 0, violations: ["агент отключён"], status: "fail",
+  }));
+  routes = [
+    { when: (sql) => sql.includes("system.columns"), rows: () => [{ n: "1" }] },
+    { when: (sql) => sql.includes("max(evaluated_at) AS evaluated_max"),
+      rows: () => [{ total: String(total), failed: String(total), unknown: "0", evaluated_max: NOW }] },
+    { when: (sql) => sql.includes("SELECT evaluated_at, entity_type"), rows: (p) => {
+      const offset = Number(p.get("param_offset"));
+      return verdicts.slice(0, total).slice(offset, offset + Number(p.get("param_limit")));
+    } },
+  ];
+  const render = async () => {
+    const tree = await policies.default(props({}, { page: "2" }));
+    return html(tree as Parameters<typeof html>[0], "/wazuh/policies", "page=2");
+  };
+  assert.match(stripTags(await render()), /policy-host-159/);
+  total = 80;
+  const markup = await render();
+  assert.ok(
+    stripTags(markup).includes("policy-host-0") || /\brel="prev"/.test(markup),
+    "нужен переход на существующую страницу или ссылка назад; нельзя оставлять пустую таблицу без навигации",
+  );
 });

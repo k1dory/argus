@@ -68,8 +68,14 @@ function StatusCell({ status }: { status: VerdictStatus }) {
 
 export default async function PoliciesPage({ searchParams }: PageProps<"/wazuh/policies">) {
   await requirePageSession();
-  const page = clampPage((await searchParams).page);
-  const r = await safeQuery(() => Promise.all([latestVerdicts(page), latestVerdictsSummary()]));
+  const asked = clampPage((await searchParams).page);
+  // Сначала итоги, затем страница: если новый раунд короче, а в адресе осталась
+  // далёкая страница, показываем последнюю существующую, а не пустую таблицу.
+  const r = await safeQuery(async () => {
+    const summary = await latestVerdictsSummary();
+    const page = Math.min(asked, Math.max(1, Math.ceil(summary.total / POLICY_PAGE_SIZE)));
+    return [await latestVerdicts(page), summary, page] as const;
+  });
   const now = new Date();
 
   if (!r.ok) {
@@ -80,7 +86,7 @@ export default async function PoliciesPage({ searchParams }: PageProps<"/wazuh/p
       </>
     );
   }
-  const [verdicts, summary] = r.data;
+  const [verdicts, summary, page] = r.data;
   const known = summary.total - summary.unknown;
   const evaluatedAt = summary.evaluatedAt;
   const compliance = known === 0 ? null : Math.round((100 * (known - summary.failed)) / known);
@@ -154,7 +160,7 @@ export default async function PoliciesPage({ searchParams }: PageProps<"/wazuh/p
             </Table>
           </div>
         )}
-        {summary.total > POLICY_PAGE_SIZE && (
+        {(summary.total > POLICY_PAGE_SIZE || page > 1) && (
           <Pager page={page} pages={Math.ceil(summary.total / POLICY_PAGE_SIZE)} total={summary.total} pageSize={POLICY_PAGE_SIZE} href={policiesPageHref} />
         )}
       </Panel>

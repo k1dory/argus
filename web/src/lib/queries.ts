@@ -268,6 +268,9 @@ export async function latestVerdicts(page = 1): Promise<VerdictRow[]> {
   return rows.map((r) => ({ ...r, compliant: Number(r.compliant), status: verdictStatusOf(Number(r.compliant), r.status) }));
 }
 
+/** Потолок строк активности для сводки агентов: больше агентов в парке не ожидается; упёрлись — страница это говорит. */
+export const AGENT_ACTIVITY_LIMIT = 20_000;
+
 export type AgentSummary = {
   agent_name: string;
   alerts: number;
@@ -279,8 +282,14 @@ export type AgentSummary = {
 /** Фильтры витрины агентов: уровень — какие алерты считаются; alerts/critical — пороги итогов (HAVING). */
 export type AgentFilters = { level?: NumRange; alerts?: NumRange; critical?: NumRange };
 
-export async function agentsSummary(range: Window, f: AgentFilters = {}): Promise<AgentSummary[]> {
-  const params: Record<string, string | number> = { limit: MAX_LIST_ROWS };
+/**
+ * Активность агентов по алертам. limit — сколько агентов вернуть (по убыванию
+ * алертов); страница «Агенты» берёт полную активность без порогов с запасом
+ * AGENT_ACTIVITY_LIMIT и применяет пороги сама после объединения со списком
+ * менеджера — иначе отсечённый HAVING/LIMIT агент выглядел бы молчащим.
+ */
+export async function agentsSummary(range: Window, f: AgentFilters = {}, limit: number = MAX_LIST_ROWS): Promise<AgentSummary[]> {
+  const params: Record<string, string | number> = { limit };
   const where = [alertTime(range, params), "agent_name != ''", ...levelConds(f.level, params)].join(" AND ");
   const having = [
     ...(f.alerts ? numConditions("alerts", f.alerts, params, "al", "UInt64") : []),
