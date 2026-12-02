@@ -32,3 +32,16 @@ test("вкладки настроек: неизвестная — «Учётна
   assert.equal(parseSettingsTab("../x"), "account");
   assert.equal(parseSettingsTab(undefined), "account");
 });
+
+test("реагирование: стадии в журнале действий и направление снятия в ленте", () => {
+  // Запрос и итог пишутся под одним action: подпись не утверждает, что операция выполнена.
+  assert.deepEqual(auditActionLabel("respond.unblock_ip", "запрос · ложное"), { label: "запрос: снятие блокировки адреса", failed: false });
+  assert.equal(auditActionLabel("respond.unblock_ip", "движок недоступен").label, "итог: снятие блокировки адреса");
+  assert.equal(auditActionLabel("respond.block_ip", "INC-1 · ok").label, "итог: блокировка адреса");
+  // Снятие, которое движок не смог выполнить (manual_unblock от argus), — не «блокировка».
+  const unb = responseView(row({ mode: "manual_unblock", executor: "argus", ok: 0, detail: "нет исполнителей" }));
+  assert.equal(unb.title, "Не удалось снять блокировку 203.0.113.7");
+  assert.equal(responseView(row({ mode: "manual_unblock", executor: "ngfw.edge", ok: 1, detail: "DELETE" })).title, "Разблокирован 203.0.113.7 на ngfw.edge");
+  assert.equal(responseView(row({ mode: "manual", executor: "argus", detail: "решение оператора: адрес исключён из автоблокировки до 2026-11-28 10:00:00" })).title, "203.0.113.7 исключён из автоблокировки");
+  assert.equal(responseView(row({ mode: "manual", executor: "argus", detail: "решение оператора: исключение адреса из автоблокировки отозвано" })).title, "Исключение 203.0.113.7 из автоблокировки отозвано");
+});

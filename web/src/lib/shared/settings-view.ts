@@ -32,11 +32,7 @@ const AUDIT_LABELS: Record<string, string> = {
   "incident.reanalyze": "запросил повторный разбор",
   "incident.status": "сменил статус инцидента",
   "incident.take": "взял инцидент в работу",
-  "respond.block_ip": "заблокировал адрес",
-  "respond.exclude_ip": "исключил адрес из автоблокировки",
-  "respond.exclude_revoke": "отозвал исключение адреса",
   "respond.mode": "сменил режим реагирования",
-  "respond.unblock_ip": "снял блокировку адреса",
   "rule.exception": "добавил исключение из правила",
   "rule.exception.remove": "снял исключение из правила",
   "rule.mute": "заглушил или вернул правило Wazuh",
@@ -62,8 +58,23 @@ const AUDIT_LABELS: Record<string, string> = {
   "wazuh.rules.validate": "проверил правила Wazuh",
 };
 
+/**
+ * Действия реагирования пишутся в журнал дважды под одним именем: «запрос · …»
+ * до вызова движка и итог после (текст ошибки или результат). Ни запрос, ни
+ * итог с ошибкой не доказывают, что операция выполнена, — поэтому подпись
+ * называет операцию и стадию, а не «снял/заблокировал»; итог — в «Подробностях».
+ */
+const RESPOND_OPS: Record<string, string> = {
+  "respond.block_ip": "блокировка адреса",
+  "respond.unblock_ip": "снятие блокировки адреса",
+  "respond.exclude_ip": "исключение адреса из автоблокировки",
+  "respond.exclude_revoke": "отзыв исключения из автоблокировки",
+};
+
 /** Подпись действия журнала; неизвестное — как есть. failed-вариант — «не удалось: …». */
-export function auditActionLabel(action: string): { label: string; failed: boolean } {
+export function auditActionLabel(action: string, detail = ""): { label: string; failed: boolean } {
+  const op = RESPOND_OPS[action];
+  if (op) return /^запрос(?:\s|·|$)/.test(detail.trim()) ? { label: `запрос: ${op}`, failed: false } : { label: `итог: ${op}`, failed: false };
   const failed = action.endsWith(".failed") && action !== "session.login.failed";
   const base = failed ? action.slice(0, -".failed".length) : action;
   const label = AUDIT_LABELS[action] ?? AUDIT_LABELS[base];
@@ -90,18 +101,28 @@ const HTTP_VERB = /^(GET|POST|PUT|DELETE|PATCH)$/;
 /** Строка журнала реагирования человеческим языком: «Заблокирован 203.0.113.7 на ngfw.edge». */
 export function responseView(r: ResponseRowLike): ResponseView {
   const ip = r.ip || "адрес";
-  const note = HTTP_VERB.test(r.detail.trim()) ? "" : r.detail;
+  const d = r.detail.trim();
+  const note = HTTP_VERB.test(d) ? "" : r.detail;
   const simulated = Boolean(r.dry_run) || r.mode === "simulate";
+  // Направление операции: снятие — по режиму manual_unblock (в т. ч. записи самого движка)
+  // или по исполнителю *.unblock; иначе — блокировка.
+  const unblock = r.mode === "manual_unblock" || r.executor.endsWith(".unblock");
   if (r.executor === "argus" || r.executor === "") {
-    // Решение самого движка: ожидание, повтор, «уже заблокирован» — заголовок коротко, подробности строкой ниже.
-    const d = r.detail.trim();
+    // Решение самого движка: заголовок коротко, подробности строкой ниже.
+    if (unblock) {
+      return r.ok
+        ? { title: `Снятие блокировки ${ip}`, tone: "neutral", flagged: false, note: d, kind: "unblock" }
+        : { title: `Не удалось снять блокировку ${ip}`, tone: "err", flagged: true, note: d, kind: "unblock" };
+    }
+    if (/^решение оператора: адрес исключён/.test(d)) return { title: `${ip} исключён из автоблокировки`, tone: "neutral", flagged: false, note: d.replace(/^решение оператора: адрес исключён из автоблокировки\s*/, ""), kind: "engine" };
+    if (/^решение оператора: исключение .*отозвано/.test(d)) return { title: `Исключение ${ip} из автоблокировки отозвано`, tone: "neutral", flagged: false, note: "", kind: "engine" };
     if (/^ожидание/.test(d)) return { title: r.ip ? `Блокировка ${r.ip} отложена` : "Блокировка отложена", tone: "warn", flagged: false, note: d, kind: "engine" };
     if (/^уже заблокирован/.test(d)) return { title: `${ip} уже заблокирован`, tone: "neutral", flagged: false, note: d.replace(/^уже заблокирован\s*/, ""), kind: "engine" };
     if (!r.ok) return { title: r.ip ? `Не удалось заблокировать ${r.ip}` : "Не удалось заблокировать адрес", tone: "err", flagged: true, note: d, kind: "engine" };
     return { title: r.ip ? `Решение движка по ${r.ip}` : "Решение движка", tone: "neutral", flagged: false, note: d, kind: "engine" };
   }
-  if (r.executor.endsWith(".unblock")) {
-    const where = r.executor.slice(0, -".unblock".length);
+  if (unblock) {
+    const where = r.executor.endsWith(".unblock") ? r.executor.slice(0, -".unblock".length) : r.executor;
     return r.ok
       ? { title: `Разблокирован ${ip} на ${where}`, tone: "ok", flagged: false, note: /^разблокирован/.test(note) ? "" : note, kind: "unblock" }
       : { title: `Не удалось разблокировать ${ip} на ${where}`, tone: "err", flagged: true, note, kind: "unblock" };

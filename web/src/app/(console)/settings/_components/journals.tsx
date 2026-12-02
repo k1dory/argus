@@ -12,8 +12,8 @@ import { auditActionLabel, responseView } from "@/lib/shared/settings-view";
 import { formatTs } from "@/lib/shared/time";
 import { cn } from "@/lib/utils";
 
-const MODE_TONE: Record<string, Tone> = { ips: "err", manual: "warn", simulate: "neutral", ids: "muted" };
-const MODE_LABEL: Record<string, string> = { ips: "IPS", manual: "оператор", simulate: "симуляция", ids: "IDS" };
+const MODE_TONE: Record<string, Tone> = { ips: "err", manual: "warn", manual_unblock: "warn", simulate: "neutral", ids: "muted" };
+const MODE_LABEL: Record<string, string> = { ips: "IPS", manual: "оператор", manual_unblock: "оператор", simulate: "симуляция", ids: "IDS" };
 
 // FeedRow усекает заголовок и части второй строки; в журналах важен текст целиком —
 // разрешаем перенос (локально: общий FeedRow пока без такого режима).
@@ -90,7 +90,7 @@ export function AuditTable({ rows }: { rows: AuditRow[] }) {
         </thead>
         <tbody>
           {rows.map((a, i) => {
-            const { label, failed } = auditActionLabel(a.action);
+            const { label, failed } = auditActionLabel(a.action, a.detail);
             return (
               <tr key={i} className="border-b border-border/40 align-top">
                 <td className="py-1.5 pr-3 font-mono text-[12px] whitespace-nowrap text-muted-foreground" title={formatTs(a.ts)}>{formatTs(a.ts, "short")}</td>
