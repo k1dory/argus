@@ -53,7 +53,11 @@ test("PR129: journal link must retain events of an incident grouped by src.ip", 
   assert.ok(link, "the empty chain must offer a journal link");
   const url = new URL(unescapeHref(link[1]), "http://argus.test");
   const filters = parseJournalParams(url.searchParams);
-  assert.equal(filters.host, event.node);
+  // Узел не сужает выборку (у сканера по нескольким хостам он лишь первый, см. тест
+  // multihost ниже): если задан — только узлом события.
+  if (filters.host !== undefined) assert.equal(filters.host, event.node);
+  // Ключ группировки (src.ip) ищется свободным текстом — по субъекту, адресам и узлу события.
+  assert.ok(parseQuery(journalQuery(filters)).some((t) => t.field === null && t.value === event.src_ip), "ключ группировки в запросе");
   assert.equal(filters.from, "2026-10-29T09:55");
   assert.equal(filters.to, "2026-10-29T10:05");
   const terms = parseQuery(journalQuery(filters));
@@ -111,4 +115,44 @@ test("PR129: escalation or assignment is not evidence that somebody took the inc
         "there is no take event and the workflow still offers Take");
     });
   }
+});
+
+test("PR129: journal retains all hosts of a multihost WAF incident", async () => {
+  const events = fs.readFileSync(
+    path.resolve(__dirname, "../../fixtures/events/waf.ndjson"), "utf8",
+  ).trim().split(/\r?\n/).map((line) => JSON.parse(line) as {
+    ts: string; node: string; src_ip: string; action: string;
+  }).filter((e) => e.src_ip === "198.51.100.77" && e.action === "http.attack");
+  assert.ok(new Set(events.map((e) => e.node)).size >= 3);
+  mocks.queries.incidentGet = async () => ({
+    ...incident, rule_id: "a41c-waf-051", group_by: "src.ip",
+    actor_name: "198.51.100.77", node: events[0].node,
+    sources: ["waf.modsecurity"], event_count: events.length,
+    first_ts: events[0].ts, last_ts: events.at(-1)!.ts,
+  });
+  const markup = html(await renderCard(), "/incidents/INC-7");
+  const link = /href="(\/events\?[^"]+)"[^>]*>Открыть в журнале/.exec(markup);
+  assert.ok(link);
+  const filters = parseJournalParams(
+    new URL(unescapeHref(link[1]), "http://argus.test").searchParams,
+  );
+  const hosts = parseQuery(journalQuery(filters)).filter((t) => t.field === "node");
+  for (const event of events) {
+    for (const host of hosts) {
+      assert.equal(host.value, event.node,
+        "the link must retain events from every host in the incident");
+    }
+  }
+});
+
+test("PR129: an earlier take does not mean the new owner accepted a transfer", () => {
+  // Anna took the incident at 10:05; it was then assigned to reviewer.
+  const view = reactionView(
+    { created_at: ts, level: "critical", status: "waiting_owner", owner: "reviewer" },
+    "2026-10-29 10:05:00", new Date("2026-10-29T12:00:00Z"),
+  );
+  assert.ok(view);
+  assert.doesNotMatch(view.text, /В работе у reviewer/,
+    "the new owner has not taken the incident yet");
+  assert.match(view.text, /в срок/, "the first-response SLA must remain satisfied");
 });

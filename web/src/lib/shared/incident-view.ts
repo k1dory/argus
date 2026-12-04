@@ -49,11 +49,15 @@ export function plural(n: number, forms: readonly [string, string, string]): str
   return forms[2];
 }
 
-type Row = { created_at: string; level: string; status: string };
+type Row = { created_at: string; level: string; status: string; taken?: number };
 
-/** На сколько просрочена первичная реакция (только «новый»); null — не просрочена. */
+/**
+ * На сколько просрочена первичная реакция; null — не просрочена. Критерий тот же,
+ * что OVERDUE_SQL очереди: инцидент ждёт, что его возьмут (new, escalated,
+ * waiting_owner), и take ни разу не было (taken строки списка).
+ */
 export function overdueMs(row: Row, now: Date = new Date()): number | null {
-  if (row.status !== "new") return null;
+  if (!AWAITING.has(row.status) || row.taken === 1) return null;
   const deadline = reactionDeadline(row.created_at, row.level);
   if (!deadline) return null;
   const late = now.getTime() - deadline.getTime();
@@ -93,11 +97,16 @@ export function reactionView(
   const taken = takenAt ? toDate(takenAt) : null;
   if (taken) {
     const late = taken.getTime() - deadline.getTime();
+    const sla = late > 0 ? `реакция позже срока на ${formatSpan(late)}` : "в срок";
+    // Первая реакция уже была, но сейчас инцидент снова ждёт (передан, эскалирован):
+    // исторический срок — отдельно, текущее состояние — своими словами.
+    if (AWAITING.has(inc.status)) {
+      const now_ = inc.status === "waiting_owner" && inc.owner ? `Передан ${inc.owner}, ещё не принят` : inc.status === "escalated" ? "Эскалирован, ждёт, кто возьмёт" : "Ждёт, кто возьмёт";
+      return { text: `${now_} · первая реакция ${fmt(taken)} — ${sla}`, tone: late > 0 ? "warn" : "muted" };
+    }
     const who = inc.owner ? ` у ${inc.owner}` : "";
     const head = isFinalStatus(inc.status) ? `Взят в работу ${fmt(taken)}` : `В работе${who} с ${fmt(taken)}`;
-    return late > 0
-      ? { text: `${head} — реакция позже срока на ${formatSpan(late)}`, tone: "warn" }
-      : { text: `${head} — в срок`, tone: "ok" };
+    return late > 0 ? { text: `${head} — ${sla}`, tone: "warn" } : { text: `${head} — в срок`, tone: "ok" };
   }
   if (inc.status === "new") {
     const late = now.getTime() - deadline.getTime();
@@ -157,13 +166,6 @@ export function formatWhen(value: string | Date | null | undefined, now: Date = 
   const months = ["янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"];
   const year = d.getUTCFullYear() === now.getUTCFullYear() ? "" : ` ${d.getUTCFullYear()}`;
   return `${d.getUTCDate()} ${months[d.getUTCMonth()]}${year}, ${hm}`;
-}
-
-/** IPv4 или IPv6 литералом (ключ группировки правила по src.ip). */
-export function isIpLiteral(s: string): boolean {
-  const v = s.trim();
-  if (/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.test(v)) return v.split(".").every((o) => Number(o) <= 255);
-  return v.includes(":") && /^[0-9a-f:.]+$/i.test(v) && v.split("::").length <= 2;
 }
 
 /**

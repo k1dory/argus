@@ -2,7 +2,7 @@
 // формата, срок реакции без выдуманной просрочки, главное действие, срочность.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { formatSpan, formatWhen, incidentTechniques, incidentUrgency, isIpLiteral, nextAction, plainTags, plural, reactionView, respondModeLabel } from "../src/lib/shared/incident-view";
+import { formatSpan, overdueMs, formatWhen, incidentTechniques, incidentUrgency, nextAction, plainTags, plural, reactionView, respondModeLabel } from "../src/lib/shared/incident-view";
 
 const NOW = new Date("2026-10-29T12:00:00Z");
 
@@ -62,11 +62,19 @@ test("PR129: эскалированный или ждущий владельца
   assert.match(obs.text, /^Под наблюдением у anna · время взятия не записано/);
 });
 
-test("PR129: режим реагирования — ips без исполнителей не «автоблокировка включена»; адрес как ключ", () => {
+test("PR129: режим реагирования — ips без исполнителей не «автоблокировка включена»", () => {
   assert.equal(respondModeLabel({ mode: "ips", enabled: true }), "автоблокировка включена");
   assert.equal(respondModeLabel({ mode: "ips", enabled: false }), "исполнители блокировки не настроены");
   assert.equal(respondModeLabel({ mode: "ips", enabled: true, error: "движок недоступен" }), "движок недоступен");
   assert.equal(respondModeLabel(null), "движок недоступен");
   assert.equal(respondModeLabel({ mode: "simulate", enabled: true }), "имитация: адреса не блокируются");
-  assert.deepEqual(["203.0.113.5", "2001:db8::1", "::ffff:1.2.3.4", "root", "exporter-1", "999.1.1.1", "dead:beef"].map(isIpLiteral), [true, true, true, false, false, false, true]);
+});
+
+test("PR129 (2): просрочка — ждущие взятия без единого take; передача после take — не «В работе» у нового", () => {
+  const created = "2026-10-29 06:00:00";
+  assert.ok(overdueMs({ created_at: created, level: "critical", status: "escalated" }, NOW)! > 0, "движок создаёт критические сразу escalated");
+  assert.equal(overdueMs({ created_at: created, level: "critical", status: "waiting_owner", taken: 1 }, NOW), null, "take был — первая реакция состоялась");
+  assert.equal(overdueMs({ created_at: created, level: "critical", status: "in_progress" }, NOW), null);
+  const moved = reactionView({ created_at: created, level: "critical", status: "waiting_owner", owner: "boris" }, "2026-10-29 06:05:00", NOW)!;
+  assert.match(moved.text, /^Передан boris, ещё не принят · первая реакция .* — в срок$/);
 });

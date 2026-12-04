@@ -8,7 +8,7 @@ test("incident pagination recovers after the last page disappears", async (t) =>
     const sql = String(options.body);
     if (sql.includes("SELECT count() AS c")) return new Response('{"c":"12"}\n');
     // Очередь по умолчанию — срочное наверху (просроченные и открытые критические/высокие), затем по времени.
-    assert.match(sql, /ORDER BY if\(.*status = 'new'.*level IN \('critical', 'high'\).*\), 0, 1\) ASC,[\s\S]*created_at DESC, incident_id DESC/);
+    assert.match(sql, /ORDER BY if\(.*status IN \('new', 'escalated', 'waiting_owner'\) AND NOT \(incident_id IN \(SELECT incident_id FROM incident_state_events WHERE kind = 'take'\)\).*level IN \('critical', 'high'\).*\), 0, 1\) ASC,[\s\S]*created_at DESC, incident_id DESC/);
     assert.match(sql, /positionCaseInsensitiveUTF8/);
     assert.equal(url.searchParams.get("param_q"), "ПРОВЕРКА");
     const offset = Number(url.searchParams.get("param_offset"));

@@ -33,6 +33,8 @@ import type { IncidentRanges } from "./shared/page-filters";
 
 
 export type IncidentRow = {
+  /** Только в списке очереди: 1 — инцидент хоть раз брали в работу (take). */
+  taken?: number;
   incident_id: string;
   created_at: string;
   updated_at: string;
@@ -68,8 +70,15 @@ export type IncidentFilter = {
 
 /** Открыт: не закрыт и не ложное срабатывание. */
 const OPEN_SQL = "status NOT IN ('closed', 'false_positive')";
-/** Просрочена первичная реакция (сроки — lib/shared/incident-sla REACTION_SECONDS): только ещё не взятые в работу. */
-const OVERDUE_SQL = "status = 'new' AND dateDiff('second', created_at, now()) > multiIf(level = 'critical', 900, level = 'high', 3600, level = 'medium', 14400, 86400)";
+/** Был ли take — первая реакция человека (история переходов, а не текущий статус). */
+const TAKEN_SQL = "incident_id IN (SELECT incident_id FROM incident_state_events WHERE kind = 'take')";
+/**
+ * Просрочена первичная реакция (сроки — lib/shared/incident-sla REACTION_SECONDS):
+ * инцидент ждёт, что его возьмут (new; escalated — так движок создаёт критические;
+ * waiting_owner), и take ни разу не было. Тот же критерий — overdueMs в
+ * lib/shared/incident-view (по полю taken строки списка).
+ */
+const OVERDUE_SQL = `status IN ('new', 'escalated', 'waiting_owner') AND NOT (${TAKEN_SQL}) AND dateDiff('second', created_at, now()) > multiIf(level = 'critical', 900, level = 'high', 3600, level = 'medium', 14400, 86400)`;
 const LEVEL_RANK_SQL = "multiIf(level = 'critical', 4, level = 'high', 3, level = 'medium', 2, 1)";
 /**
  * Порядок очереди по умолчанию: сначала срочные — просроченные реакции и открытые
@@ -135,7 +144,8 @@ export async function incidentsList(
   }
   const where = having.length ? "WHERE " + having.join(" AND ") : "";
   const order = filter.sort === "time" ? "" : `${PRIORITY_ORDER}, `;
-  const listSQL = `${LATEST} ${where} ORDER BY ${order}created_at DESC, incident_id DESC LIMIT {limit:UInt32} OFFSET {offset:UInt32}`;
+  // taken — для отметки просрочки в строке тем же критерием, что OVERDUE_SQL.
+  const listSQL = `SELECT *, toUInt8(${TAKEN_SQL}) AS taken FROM incidents_current ${where} ORDER BY ${order}created_at DESC, incident_id DESC LIMIT {limit:UInt32} OFFSET {offset:UInt32}`;
   const [initialRows, cnt] = await Promise.all([
     chQuery<IncidentRow>(
       listSQL,
@@ -272,7 +282,7 @@ export async function incidentGet(id: string): Promise<IncidentRow | null> {
 }
 
 function normalizeIncident(r: IncidentRow): IncidentRow {
-  return { ...r, event_count: Number(r.event_count), pii: Number(r.pii) };
+  return { ...r, event_count: Number(r.event_count), pii: Number(r.pii), ...(r.taken !== undefined ? { taken: Number(r.taken) } : {}) };
 }
 
 export class IncidentWorkflowError extends Error {}

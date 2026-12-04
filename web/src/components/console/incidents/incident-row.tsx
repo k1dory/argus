@@ -17,6 +17,8 @@ import { formatTs } from "@/lib/shared/time";
 export type IncidentRowData = {
   incident_id: string; created_at: string; first_ts: string; rule_id: string; rule_title: string;
   level: string; status: string; owner: string; actor_name: string; node: string; sources: string[]; pii: number;
+  /** 1 — инцидент хоть раз брали в работу: просрочку первой реакции не показываем. */
+  taken?: number;
 };
 
 /** Что под заголовком третьей строкой: вердикт модели, итог закрытия или пометка. */
@@ -34,7 +36,7 @@ export function IncidentRow({ row, now, note, blind = false }: { row: IncidentRo
   const red = urgency === "overdue" || (urgency === "urgent" && row.level === "critical");
   const Icon = final ? CircleCheck : ICON[row.level] ?? CircleDot;
   const iconColor = final ? "var(--text-tertiary)" : row.level === "critical" ? "var(--status-err)" : row.level === "high" ? "var(--status-warn)" : "var(--fg-2)";
-  const deadline = row.status === "new" ? reactionDeadline(row.created_at, row.level) : null;
+  const deadline = row.status === "new" && row.taken !== 1 ? reactionDeadline(row.created_at, row.level) : null;
   const meta = [row.actor_name, row.node, row.sources.join(" + ")].filter(Boolean);
   return (
     <li data-urgency={urgency}>
