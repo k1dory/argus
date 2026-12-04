@@ -8,7 +8,8 @@ import { test, before, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { installNextMocks, isRedirect, loadAuth } from "./_next-mock";
-import { pageText } from "./_render";
+import { html, pageText, stripTags } from "./_render";
+import { TRACE_ROWS_MAX, type TraceRow } from "../src/lib/shared/actor-trace";
 
 const auth = loadAuth();
 const mocks = installNextMocks();
@@ -408,4 +409,76 @@ test("список: пороги событий/инцидентов сужаю�
   assert.match(text, /активность интервал 2026-10-28 00:00 — 2026-10-29 00:00 UTC/);
   assert.equal(seen[0]?.get("param_from"), "2026-10-28 00:00:00.000");
   assert.equal(seen[0]?.get("param_to"), "2026-10-29 00:00:00.000");
+});
+
+const pr130TraceRow = (over: Partial<TraceRow> = {}): TraceRow => ({
+  section: "login", origin: "203.0.113.5", target: "bastion",
+  target_kind: "node", dst_port: 0, source: "linux.auth",
+  action: "auth.login", actor: "ivan.petrov",
+  count: 1, fails: 0, first_ts: TS, last_ts: TS, ...over,
+});
+
+async function pr130VisiblePassport(): Promise<string> {
+  const tree = await actorPage.default(props({ id: "i.petrov" }));
+  return stripTags(html(tree as Parameters<typeof html>[0]));
+}
+
+test("PR130: последняя активность включает более позднее сетевое событие", async () => {
+  await auth.createSession("analyst1", "analyst");
+  const later = "2026-10-29 10:30:00.000";
+  routes.unshift(
+    {
+      when: (s) => s.includes("AS first_ok_ts") && !s.includes("dense_rank()"),
+      rows: () => [pr130TraceRow()],
+    },
+    {
+      when: (s) => s.includes("AS first_ok_ts") && s.includes("dense_rank()"),
+      rows: () => [pr130TraceRow({
+        section: "network", source: "ngfw", action: "net.firewall",
+        target_kind: "dst", target: "198.51.100.10",
+        first_ts: later, last_ts: later,
+      })],
+    },
+    {
+      when: (s) => s.includes("GROUP BY source, source_class"),
+      rows: () => [{
+        source: "ngfw", source_class: "ngfw", count: 1,
+        first_ts: later, last_ts: later,
+      }],
+    },
+  );
+  assert.match(await pr130VisiblePassport(),
+    /Последняя активность\s+10-29 10:30\b/,
+    "вход в 09:30 не должен перекрывать сетевое событие в 10:30");
+});
+
+test("PR130: усечённая трасса не доказывает отсутствие отказов", async () => {
+  await auth.createSession("analyst1", "analyst");
+  const end = Date.parse("2026-10-29T09:30:00Z");
+  const stamp = (bucket: number) => new Date(end - bucket * 300_000).toISOString();
+  // Десять узлов на пятиминутную корзину: менее семи дней.
+  const allRows = Array.from({ length: TRACE_ROWS_MAX }, (_, i) =>
+    pr130TraceRow({
+      target: `bastion-${i % 10}`,
+      first_ts: stamp(Math.floor(i / 10)),
+      last_ts: stamp(Math.floor(i / 10)),
+    }));
+  const old = stamp(Math.ceil(TRACE_ROWS_MAX / 10));
+  allRows.push(pr130TraceRow({ first_ts: old, last_ts: old, fails: 1 }));
+  routes.unshift(
+    {
+      when: (s) => s.includes("AS first_ok_ts") && !s.includes("dense_rank()"),
+      rows: (p) => allRows.slice(0, Number(p.get("param_cap"))),
+    },
+    {
+      when: (s) => s.includes("AS first_ok_ts") && s.includes("dense_rank()"),
+      rows: () => [],
+    },
+  );
+  const text = await pr130VisiblePassport();
+  const tile = /Отказы\s+([\s\S]*?)\s+Инциденты/.exec(text)?.[1];
+  assert.ok(tile, "плитка отказов присутствует");
+  assert.doesNotMatch(tile, /отклонённых действий нет/);
+  assert.match(tile, /—|неизвест|непол|выборк|не менее|≥/,
+    "ограничение выборки должно быть видно на самой плитке");
 });

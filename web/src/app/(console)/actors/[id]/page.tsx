@@ -204,9 +204,21 @@ function ReportBody({ r, range, trace, traceError, feed, base, aliasesBlock }: {
   const feedHref = (f: FeedFilter) => `${base}?range=${range}${f === "all" ? "" : `&feed=${f}`}#activity`;
   const failedRows = feedItems.filter((i) => i.fails > 0).length;
   const fails = feedItems.reduce((n, i) => n + i.fails, 0);
+  // Последнее событие всего периода (включая сеть), а не только последняя строка ленты:
+  // иначе вход в 09:30 перекрывал бы трафик в 10:30. Адрес — если последней была строка ленты.
   const lastAct = feedItems.find((i) => i.kind !== "incident");
-  const lastTs = lastAct?.at ?? r.sources.reduce<number | null>((m, s) => { const t = tsMs(s.last_ts); return t !== null && (m === null || t > m) ? t : m; }, null);
-  const lastFrom = lastAct?.from?.replace(/^(после входа )?с /, "");
+  const lastSrc = r.sources.reduce<{ at: number; source: string } | null>((m, s) => { const t = tsMs(s.last_ts); return t !== null && (m === null || t > m.at) ? { at: t, source: s.source } : m; }, null);
+  const lastNet = trace?.sessions.reduce<number | null>((m, s) => (m === null || s.last > m ? s.last : m), null) ?? null;
+  const lastTs = Math.max(lastAct?.at ?? -Infinity, lastSrc?.at ?? -Infinity, lastNet ?? -Infinity);
+  const hasLast = Number.isFinite(lastTs);
+  const lastFrom = lastAct && lastAct.at >= lastTs ? lastAct.from?.replace(/^(после входа )?с /, "") : undefined;
+  const lastSub = !hasLast ? "в периоде нет событий"
+    : lastFrom ? <>с <span className="font-mono">{lastFrom}</span></>
+    : lastAct && lastAct.at >= lastTs ? "адрес неизвестен"
+    : lastSrc && lastSrc.at >= lastTs ? <>источник <span className="font-mono">{lastSrc.source}</span></>
+    : "сетевой трафик";
+  // Выборка сеансов усечена — ранние отказы могли в неё не попасть: «нет» здесь было бы ложью.
+  const partial = trace?.truncated ?? false;
   const nodesN = r.summary.nodes.length;
   const ipsN = r.summary.src_ips.length;
   return (
@@ -221,11 +233,15 @@ function ReportBody({ r, range, trace, traceError, feed, base, aliasesBlock }: {
         {trace ? (
           <StatTile
             label="Отказы"
-            value={fmtNum(fails)}
+            value={partial ? (fails > 0 ? `≥ ${fmtNum(fails)}` : "—") : fmtNum(fails)}
             tone={fails > 0 ? "err" : undefined}
-            sub={fails > 0 ? `${plural(fails, "отклонённое событие", "отклонённых события", "отклонённых событий")} в ${fmtNum(failedRows)} ${plural(failedRows, "действии", "действиях", "действиях")}` : "отклонённых действий нет"}
+            sub={
+              partial
+                ? (fails > 0 ? "не менее — выборка сеансов неполная" : "неизвестно: выборка сеансов неполная")
+                : fails > 0 ? `${plural(fails, "отклонённое событие", "отклонённых события", "отклонённых событий")} в ${fmtNum(failedRows)} ${plural(failedRows, "действии", "действиях", "действиях")}` : "отклонённых действий нет"
+            }
             href={fails > 0 ? feedHref("flagged") : undefined}
-            hint="Действия с отказами — отмеченные строки ленты"
+            hint={partial ? "Сеансы построены по самым свежим событиям: более ранние отказы могли не попасть в выборку. Полностью — в журнале и экспорте" : "Действия с отказами — отмеченные строки ленты"}
           />
         ) : (
           // Сеансы не построились — отказы неизвестны, а не «нет»: ноль здесь был бы ложью.
@@ -241,10 +257,10 @@ function ReportBody({ r, range, trace, traceError, feed, base, aliasesBlock }: {
         <StatTile label="Узлы · адреса" value={`${fmtNum(nodesN)} · ${fmtNum(ipsN)}`} sub="где действовал · откуда заходил" />
         <StatTile
           label="Последняя активность"
-          value={lastTs === null ? "—" : formatTs(lastTs, "short")}
+          value={hasLast ? formatTs(lastTs, "short") : "—"}
           size="sm"
-          sub={lastFrom ? <>с <span className="font-mono">{lastFrom}</span></> : lastTs === null ? "в периоде нет событий" : "адрес неизвестен"}
-          hint={lastTs === null ? undefined : formatTs(lastTs)}
+          sub={lastSub}
+          hint={hasLast ? formatTs(lastTs) : undefined}
         />
       </div>
 
