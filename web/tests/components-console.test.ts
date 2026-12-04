@@ -468,10 +468,16 @@ test("прочие формы: пользователи, режим реагир
   assert.match(stripTags(ed), /SELECT 1/);
   assert.match(stripTags(html(h(dashCreate.CreateDashboardForm, {}))), /Создать|Новый/i);
   const bind = html(h(actorForms.BindAliasForm, { persons: [{ person_id: "i.petrov", display: "Иван Петров" }], value: "ipetrov", kind: "login" }));
-  assert.match(stripTags(bind), /существующая персона новая персона Персона Вид Значение/);
+  assert.match(stripTags(bind), /Существующая персона Новая персона Персона .* Вид Значение Действует с \(UTC\) на всю историю/);
   assert.match(stripTags(bind), /Привязать/);
   assert.match(bind, /value="ipetrov"/);
-  assert.match(bind, /Иван Петров|i\.petrov/, "персоны — в списке выбора (Radix Select рендерит значения только после открытия)");
+  assert.match(bind, /<datalist id="bind-person-list"><option value="i\.petrov">Иван Петров<\/option>/, "персоны — подсказками поиска по имени и id");
+  // Риск атрибуции: по умолчанию привязка действует с сегодняшнего дня, а не на всю историю.
+  assert.match(bind, new RegExp(`name="from"[^>]*value="${new Date().toISOString().slice(0, 10)}"`), "дата по умолчанию — сегодня (UTC)");
+  assert.match(bind, /<input[^>]*id="bind-from"[^>]*required=""/, "пустая дата не отправляется без флажка");
+  assert.doesNotMatch(bind, /name="all_history"/, "флажок «на всю историю» по умолчанию снят");
+  assert.match(html(h(actorForms.BindAliasForm, { persons: [], value: "2026-11-01", today: "2026-11-01", kind: "login" })), /name="from"[^>]*value="2026-11-01"/);
+  assert.match(stripTags(html(h(actorForms.BindAliasForm, { persons: [], value: "root", kind: "login" }))), /общая системная учётка/, "предупреждение для root");
   assert.match(html(h(actorForms.CloseAliasButton, { personId: "i.petrov", kind: "login", value: "ipetrov" })), /ipetrov/);
   assert.match(html(h(actorForms.ConfirmAliasButton, { personId: "i.petrov", kind: "login", value: "ipetrov", policy: "подтвердить" })), /ipetrov/);
   const rl = html(h(actorForms.ActorRangeLinks, { current: "7d", base: "/actors/i.petrov" }));
@@ -589,4 +595,69 @@ test("ago: задержка до гидрации не меняет началь
   t.mock.timers.tick(2_000);
   const firstClientRender = html(h(ago.Ago, props));
   assert.equal(firstClientRender, server);
+});
+
+
+// Render-phase update сохраняет настоящие хуки React между двумя рендерами.
+// Вызов формы внутри Probe позволяет проверить эту смену props через имеющийся
+// SSR-рендерер; эффекты и браузерную навигацию этот тест не исполняет.
+test("PR131: повторный рендер формы отправляет новое значение и вид алиаса", () => {
+  function Probe() {
+    const [next, setNext] = React.useState(false);
+    const form = actorForms.BindAliasForm({
+      persons: [{ person_id: "i.petrov", display: "Иван Петров" }],
+      value: next ? "guest7" : "203.0.113.9",
+      kind: next ? "login" : "ip",
+      today: "2026-11-27",
+    });
+    if (!next) setNext(true);
+    return form;
+  }
+  const markup = html(h(Probe));
+  assert.match(markup, /name="value"[^>]*value="guest7"/);
+  assert.match(markup, /name="kind"[^>]*value="login"/);
+});
+
+type BindTestInput = React.ReactElement<{
+  id?: string;
+  children?: React.ReactNode;
+  onChange?: (event: { target: { value: string } }) => void;
+}>;
+
+function findBindTestInput(node: React.ReactNode, id: string): BindTestInput | null {
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      const found = findBindTestInput(child, id);
+      if (found) return found;
+    }
+    return null;
+  }
+  if (!React.isValidElement(node)) return null;
+  const element = node as BindTestInput;
+  return element.props.id === id
+    ? element
+    : findBindTestInput(element.props.children, id);
+}
+
+test("PR131: одинаковое имя не выбирает произвольного владельца", () => {
+  function Probe() {
+    const [entered, setEntered] = React.useState(false);
+    const form = actorForms.BindAliasForm({
+      persons: [
+        { person_id: "p.one", display: "Иван Петров" },
+        { person_id: "p.two", display: "Иван Петров" },
+      ],
+      value: "guest7", today: "2026-11-27",
+    });
+    if (!entered) {
+      const input = findBindTestInput(form, "bind-person");
+      assert.ok(input?.props.onChange);
+      input.props.onChange({ target: { value: "Иван Петров" } });
+      setEntered(true);
+    }
+    return form;
+  }
+  const markup = html(h(Probe));
+  assert.doesNotMatch(markup, /name="person_id"[^>]*value="p\.(?:one|two)"/,
+    "пользователь ещё не выбрал один из двух ID");
 });
