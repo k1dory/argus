@@ -104,7 +104,11 @@ function RangeFiltersForm({ time = false, timeLabel = "Точный интерв
         if (!pending) go(values, false, e.currentTarget);
       }}
     >
-      {extra}
+      {extra && (
+        // На время перехода доп. поля заблокированы: после ответа форма
+        // пересоздаётся по ключу нового URL, и введённое за это время пропало бы.
+        <fieldset disabled={pending} className="contents">{extra}</fieldset>
+      )}
       {time && <DateRange id={`${idPrefix}-time`} legend={timeLabel} from={values.from} to={values.to} onFrom={(v) => set("from", v)} onTo={(v) => set("to", v)} />}
       {fields.map((f) => {
         const [lo, hi] = keysOf(f);

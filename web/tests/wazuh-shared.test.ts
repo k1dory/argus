@@ -42,6 +42,7 @@ test("агенты: замолчавшие и отключённые видны,
   assert.equal(db.status, "disconnected");
   assert.equal(rows.find((r) => r.name === "manager")!.keepalive, undefined, "keepalive 9999-… не показываем");
   assert.equal(rows.find((r) => r.name === "app-01")!.status, undefined, "агент только из алертов — статус неизвестен");
+  assert.deepEqual(sortAgents(mergeAgents(ACTIVITY, API), "status", "asc").map((r) => r.name), ["app-01", "web-01", "manager", "new-01", "db-01"], "asc — обратный порядок статусов");
 });
 
 test("агенты: пороги применяются к настоящим счётчикам после объединения; без API — только алертная часть", () => {

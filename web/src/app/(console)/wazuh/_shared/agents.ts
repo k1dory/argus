@@ -63,12 +63,13 @@ export function mergeAgents(
 
 const time = (ts?: string) => (ts ? Date.parse(ts.includes("T") ? ts : `${ts.replace(" ", "T")}Z`) || 0 : 0);
 
-/** Сортировка таблицы: status (по умолчанию) — проблемы сверху, затем критичные и объём. */
+/** Сортировка таблицы: status desc (по умолчанию) — проблемы сверху, затем критичные и объём; asc — обратный порядок статусов. */
 export function sortAgents(rows: AgentRow[], sort: AgentSort, dir: "asc" | "desc"): AgentRow[] {
   const sign = dir === "asc" ? 1 : -1;
   const byName = (a: AgentRow, b: AgentRow) => a.name.localeCompare(b.name);
   const cmp: Record<AgentSort, (a: AgentRow, b: AgentRow) => number> = {
-    status: (a, b) => rankOf(a.status) - rankOf(b.status) || b.critical - a.critical || b.alerts - a.alerts || byName(a, b),
+    // desc (по умолчанию) — проблемы сверху: отключённые, затем активные; asc — наоборот.
+    status: (a, b) => -sign * (rankOf(a.status) - rankOf(b.status)) || b.critical - a.critical || b.alerts - a.alerts || byName(a, b),
     alerts: (a, b) => sign * (a.alerts - b.alerts) || byName(a, b),
     critical: (a, b) => sign * (a.critical - b.critical) || b.alerts - a.alerts || byName(a, b),
     last: (a, b) => sign * (time(a.lastAlert) - time(b.lastAlert)) || byName(a, b),

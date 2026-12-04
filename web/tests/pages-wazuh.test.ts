@@ -554,3 +554,32 @@ test("PR133: при сокращении раунда политик остаё�
     "нужен переход на существующую страницу или ссылка назад; нельзя оставлять пустую таблицу без навигации",
   );
 });
+
+test("PR133: ссылка «Статус» меняет направление и порядок строк", async () => {
+  await auth.createSession("viewer1", "viewer");
+  mocks.wazuh.listAgents = async () => [
+    { id: "001", name: "online-host", status: "active" },
+    { id: "002", name: "offline-host", status: "disconnected" },
+  ];
+  const render = async (sp: URLSearchParams) => {
+    const tree = await agents.default(props({}, Object.fromEntries(sp)));
+    return html(tree as Parameters<typeof html>[0], "/wazuh/agents", sp.toString());
+  };
+  const initial = await render(new URLSearchParams("range=7d"));
+  assert.ok(initial.indexOf("offline-host") < initial.indexOf("online-host"));
+  const link = [...initial.matchAll(/<a\b[^>]*>/g)]
+    .map(([tag]) => tag)
+    .find((tag) => tag.includes('aria-label="Сортировать по «Статус» '));
+  assert.ok(link);
+  const href = /\bhref="([^"]+)"/.exec(link)?.[1];
+  assert.ok(href);
+  const target = new URL(href.replaceAll("&amp;", "&"), "http://fixture.invalid");
+  assert.equal(target.searchParams.get("range"), "7d");
+  assert.equal(target.searchParams.get("dir"), "asc",
+    "клик не должен вести на тот же URL с прежним направлением");
+  const next = await render(target.searchParams);
+  assert.match(next, /online-host/);
+  assert.match(next, /offline-host/);
+  assert.ok(next.indexOf("online-host") < next.indexOf("offline-host"),
+    "порядок статусов должен измениться вместе с направлением");
+});

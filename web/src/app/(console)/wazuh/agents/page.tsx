@@ -74,7 +74,8 @@ export default async function AgentsPage({ searchParams }: PageProps<"/wazuh/age
   for (const [k, v] of Object.entries(sp)) if (typeof v === "string" && v) qs.set(k, v);
   const sortHref = (s: string, d: "asc" | "desc") => {
     const next = new URLSearchParams(qs);
-    if (s === "status") {
+    // По умолчанию — статус по убыванию («проблемы сверху»); обратное направление сохраняется в URL.
+    if (s === "status" && d === "desc") {
       next.delete("sort");
       next.delete("dir");
     } else {
