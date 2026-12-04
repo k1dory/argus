@@ -154,3 +154,143 @@ test("PR127: save-and-leave must retain edits made while saving", (t) => {
   assert.deepEqual(navigations, [], "only the old snapshot was saved; the new SQL must remain in the editor");
   assert.equal(JSON.parse(find((e) => e.props.name === "spec").props.value!).panels[0].sql, "SELECT 2");
 });
+
+test("PR127: Back after a clean state must not bypass the next dirty guard", (t) => {
+  slots.length = 0;
+  committed.clear();
+  pending = false;
+  reply = { error: null };
+  navigations.length = 0;
+
+  const list = "https://fixture.invalid/dashboards";
+  const edit = "https://fixture.invalid/dashboards/fixture/edit";
+  const location = new URL(edit);
+  const win = new EventTarget();
+  const entries = [list, edit];
+  let index = 1;
+  const history = {
+    state: { __NA: true },
+    pushState(_state: unknown, _title: string, url?: string | URL | null) {
+      entries.splice(++index);
+      entries.push(new URL(url ?? location.href, location.href).href);
+      location.href = entries[index];
+    },
+    replaceState(_state: unknown, _title: string, url?: string | URL | null) {
+      entries[index] = new URL(url ?? location.href, location.href).href;
+      location.href = entries[index];
+    },
+    go(delta: number) {
+      const next = index + delta;
+      if (next < 0 || next >= entries.length) return;
+      index = next;
+      // Browsers update location BEFORE dispatching popstate.
+      location.href = entries[index];
+      win.dispatchEvent(Object.assign(new Event("popstate"), { state: this.state }));
+    },
+  };
+  const oldWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const oldDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
+  Object.defineProperty(globalThis, "window", {
+    configurable: true, value: Object.assign(win, { location, history }),
+  });
+  Object.defineProperty(globalThis, "document", {
+    configurable: true, value: new EventTarget(),
+  });
+  t.after(() => {
+    for (const effect of committed.values()) effect.cleanup?.();
+    for (const [name, descriptor] of [["window", oldWindow], ["document", oldDocument]] as const) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else Reflect.deleteProperty(globalThis, name);
+    }
+  });
+
+  render();
+  find((e) => e.props.id === "fixture-title").props.onChange!({ target: { value: "Draft" } });
+  render();
+  // Undo the edit: dirty becomes false, just as after a successful save.
+  find((e) => e.props.id === "fixture-title").props.onChange!({ target: { value: initial.title } });
+  render();
+  history.go(-1);
+
+  // Removing the extra history entry when clean is also a valid fix.
+  if (location.href === list) return;
+  assert.equal(location.href, edit);
+
+  find((e) => e.props.id === "fixture-p1-sql").props.onChange!({ target: { value: "SELECT 2" } });
+  render();
+  history.go(-1);
+  render();
+  assert.equal(location.href, edit, "dirty editor must remain active until the user confirms leaving");
+  assert.equal(JSON.parse(find((e) => e.props.name === "spec").props.value!).panels[0].sql, "SELECT 2");
+});
+
+test("PR127: Back in a clean editor leaves at once; dirty → clean → dirty is still guarded", (t) => {
+  slots.length = 0;
+  committed.clear();
+  pending = false;
+  reply = { error: null };
+  navigations.length = 0;
+
+  const list = "https://fixture.invalid/dashboards";
+  const edit = "https://fixture.invalid/dashboards/fixture/edit";
+  const location = new URL(edit);
+  const win = new EventTarget();
+  const entries = [list, edit];
+  let index = 1;
+  const history = {
+    state: { __NA: true },
+    pushState(_state: unknown, _title: string, url?: string | URL | null) {
+      entries.splice(++index);
+      entries.push(new URL(url ?? location.href, location.href).href);
+      location.href = entries[index];
+    },
+    replaceState(_state: unknown, _title: string, url?: string | URL | null) {
+      entries[index] = new URL(url ?? location.href, location.href).href;
+      location.href = entries[index];
+    },
+    go(delta: number) {
+      const next = index + delta;
+      if (next < 0 || next >= entries.length) return;
+      index = next;
+      // Browsers update location BEFORE dispatching popstate.
+      location.href = entries[index];
+      win.dispatchEvent(Object.assign(new Event("popstate"), { state: this.state }));
+    },
+  };
+  const oldWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const oldDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
+  Object.defineProperty(globalThis, "window", {
+    configurable: true, value: Object.assign(win, { location, history }),
+  });
+  Object.defineProperty(globalThis, "document", {
+    configurable: true, value: new EventTarget(),
+  });
+  t.after(() => {
+    for (const effect of committed.values()) effect.cleanup?.();
+    for (const [name, descriptor] of [["window", oldWindow], ["document", oldDocument]] as const) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else Reflect.deleteProperty(globalThis, name);
+    }
+  });
+
+  render();
+  // dirty → clean (без «Назад») → снова dirty: ловушка одна, «Назад» открывает диалог.
+  find((e) => e.props.id === "fixture-title").props.onChange!({ target: { value: "Draft" } });
+  render();
+  find((e) => e.props.id === "fixture-title").props.onChange!({ target: { value: initial.title } });
+  render();
+  find((e) => e.props.id === "fixture-p1-sql").props.onChange!({ target: { value: "SELECT 3" } });
+  render();
+  assert.equal(entries.length, 3, "одна ловушка на весь сеанс правок");
+  history.go(-1);
+  render();
+  assert.equal(location.href, edit, "dirty: остаёмся в редакторе");
+  assert.ok(find((e) => e.props.children === "Уйти без сохранения"), "диалог открыт");
+  assert.equal(JSON.parse(find((e) => e.props.name === "spec").props.value!).panels[0].sql, "SELECT 3");
+
+  // Вернули как было — чистый «Назад» уходит сразу, без лишнего нажатия.
+  find((e) => e.props.id === "fixture-p1-sql").props.onChange!({ target: { value: "SELECT 1" } });
+  render();
+  history.go(-1);
+  assert.equal(location.href, list);
+});

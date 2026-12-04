@@ -52,20 +52,32 @@ export function useUnsavedGuard(dirty: boolean, onSave: () => void) {
     return () => document.removeEventListener("click", onClick, true);
   }, [dirty]);
 
-  // «Назад» браузера: ловушка-копия текущей записи истории.
+  // «Назад» браузера: ловушка-копия текущей записи истории. trapRef — «ловушка сейчас
+  // активная запись». Слушатель popstate висит всё время жизни редактора: «Назад» в
+  // чистом состоянии тоже снимает ловушку (браузер ушёл с неё на исходную запись),
+  // и следующая правка ставит новую. Иначе после dirty → clean → «Назад» → dirty
+  // ловушки уже не было, и второй «Назад» уводил без вопроса.
   useEffect(() => {
-    if (!dirty) return;
-    if (!trapRef.current) {
-      window.history.pushState(window.history.state, "", window.location.href);
-      trapRef.current = true;
-    }
     const onPop = () => {
-      if (!dirtyRef.current || !trapRef.current) return;
+      if (!trapRef.current) return;
+      if (!dirtyRef.current) {
+        // Правки отменены или сохранены: «Назад» съел только ловушку — уходим
+        // дальше, как и ждал пользователь, без лишнего нажатия.
+        trapRef.current = false;
+        window.history.go(-1);
+        return;
+      }
       window.history.pushState(window.history.state, "", window.location.href);
       setTarget(BACK);
     };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
+  }, []);
+
+  useEffect(() => {
+    if (!dirty || trapRef.current) return;
+    window.history.pushState(window.history.state, "", window.location.href);
+    trapRef.current = true;
   }, [dirty]);
 
   const go = useCallback((href: string) => {
