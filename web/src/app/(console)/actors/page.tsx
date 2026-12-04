@@ -46,6 +46,7 @@ export default async function ActorsPage({ searchParams }: PageProps<"/actors">)
   const window = bounds ? { fromMs: bounds.startMs, toMs: bounds.endMs } : null;
   const periodLabel = window ? timeLabel(ranges.time) : `за ${RANGES[range].label}`;
   const filtersText = describeChips(actorRangeChips(ranges));
+  const presetGiven = getParam(sp, "range") !== undefined || getParam(sp, "period") !== undefined;
   const thresholdsActive = THRESHOLDS.some((k) => getParam(sp, k) !== undefined);
 
   // Ссылки страницы: смена периода сохраняет пороги и вкладку и снимает точное окно;
@@ -54,9 +55,10 @@ export default async function ActorsPage({ searchParams }: PageProps<"/actors">)
     const q = new URLSearchParams();
     for (const k of THRESHOLDS) { const v = getParam(sp, k); if (v !== undefined) q.set(k, v); }
     if (!dropWindow) for (const k of ["from", "to"]) { const v = getParam(sp, k); if (v !== undefined) q.set(k, v); }
-    // Пресет сохраняется всегда: при окне, заданном только концом (to), начало
-    // считается от него — без range окно сжалось бы до суток.
-    q.set("range", range);
+    // Пресет — как пришёл: при окне, заданном только концом (to), начало
+    // считается от пресета, а без него — сутки до to. Добавить range там, где его
+    // не было, или потерять его — значит молча поменять окно.
+    if (dropWindow || !window || presetGiven) q.set("range", range);
     if (tab !== "all") q.set("show", tab);
     for (const [k, v] of Object.entries(patch)) { if (v === null) q.delete(k); else q.set(k, v); }
     const s = q.toString();

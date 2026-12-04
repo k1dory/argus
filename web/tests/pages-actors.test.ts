@@ -489,3 +489,28 @@ test("PR131: смена вкладки сохраняет окно с задан
   assert.deepEqual(windows[1], windows[0],
     "смена вкладки не должна сокращать окно с 30 дней до суток");
 });
+
+test("PR131: вкладка сохраняет окно с одним to без range", async () => {
+  await auth.createSession("analyst1", "analyst");
+  const windows: (string | null)[][] = [];
+  const activity = routes.find((r) => r.when("GROUP BY hits FROM events"))!;
+  const original = activity.rows;
+  activity.rows = (p) => {
+    windows.push([p.get("param_from"), p.get("param_to")]);
+    return original(p);
+  };
+
+  const tree = await actorsPage.default(props({}, { to: "2026-11-27T00:00" }));
+  const markup = html(tree as React.ReactElement);
+  const href = /href="([^"]*show=service[^"]*)"/.exec(markup)?.[1];
+  assert.ok(href, "вкладка служебных персон доступна");
+  const next = new URL(href.replace(/&amp;/g, "&"), "https://argus.test");
+  await actorsPage.default(props({}, Object.fromEntries(next.searchParams)));
+
+  assert.equal(windows.length, 2);
+  assert.deepEqual(windows[0], [
+    "2026-11-26 00:00:00.000", "2026-11-27 00:00:00.000",
+  ]);
+  assert.deepEqual(windows[1], windows[0],
+    "смена вкладки не должна расширять окно с суток до семи дней");
+});
