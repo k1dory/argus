@@ -85,7 +85,12 @@ export function sightingTitle(r: { source: string; action: string; where: string
   if (/logout|logoff|session\.close|disconnect/.test(a)) return `Выход${on}`;
   if (a.includes("sudo")) return `sudo${on}`;
   if (/(^|[._-])su($|[._-])/.test(a)) return `su${on}`;
-  if (s.includes("vpn") || s.includes("netbird") || a.startsWith("vpn")) return `${failed ? "Неудачное подключение" : "Подключение"} к VPN${on}`;
+  // HTTP через обратный прокси (в том числе NetBird) — запрос, а не подключение к VPN.
+  if (a.startsWith("proxy.") || a.startsWith("http.request") || a === "http.access") return `${failed ? "Отказ в HTTP-запросе" : "HTTP-запрос"}${on}`;
+  // VPN — только по действию подключения: источник NetBird/VPN шлёт и другое.
+  if (a.startsWith("vpn") || a.startsWith("peer.") || ((s.includes("vpn") || s.includes("netbird")) && /(^|[._])(connect|connected|session\.(open|allow|start))($|[._])/.test(a))) {
+    return `${failed ? "Неудачное подключение" : "Подключение"} к VPN${on}`;
+  }
   if (a.includes("ssh") || (a.startsWith("auth") && (s.includes("ssh") || s.includes("linux")))) return `${failed ? "Неудачный вход" : "Вход"} по SSH${on}`;
   if (a.startsWith("auth") || a.includes("login")) return `${failed ? "Неудачный вход" : "Вход"}${on || ` в ${r.source}`}`;
   return `${r.action}${on}`;

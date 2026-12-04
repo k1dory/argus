@@ -262,9 +262,9 @@ export async function aliasSightings(value: string, range: ActorRange, now = Dat
   if (ip) {
     const [rows, vpn] = await Promise.all([
       chQuery<Row>(
-        `SELECT source, action, actor_name AS who, any(node) AS at_node, groupUniqArray(5)(dst_ip) AS ips, count() AS events, ${SIGHT_FAIL_SQL} AS fails, toString(min(ts)) AS first_ts, toString(max(ts)) AS last_ts
+        `SELECT source, action, actor_name AS who, node AS at_node, groupUniqArray(5)(dst_ip) AS ips, count() AS events, ${SIGHT_FAIL_SQL} AS fails, toString(min(ts)) AS first_ts, toString(max(ts)) AS last_ts
          FROM events WHERE ${ts} AND src_ip = {ip:String} AND source_class != 'netflow'
-         GROUP BY source, action, actor_name ORDER BY last_ts DESC LIMIT 100`,
+         GROUP BY source, action, actor_name, node ORDER BY last_ts DESC LIMIT 100`,
         { ...win, ip },
       ),
       chQuery<{ actor_name: string; peer_name: string; peer_ip: string; events: string | number; first_ts: string; last_ts: string }>(
