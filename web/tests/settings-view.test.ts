@@ -45,3 +45,12 @@ test("реагирование: стадии в журнале действий 
   assert.equal(responseView(row({ mode: "manual", executor: "argus", detail: "решение оператора: адрес исключён из автоблокировки до 2026-11-28 10:00:00" })).title, "203.0.113.7 исключён из автоблокировки");
   assert.equal(responseView(row({ mode: "manual", executor: "argus", detail: "решение оператора: исключение адреса из автоблокировки отозвано" })).title, "Исключение 203.0.113.7 из автоблокировки отозвано");
 });
+
+test("журнал действий: отказы Wazuh по подробностям «ошибка: …», мьют — по направлению", () => {
+  assert.deepEqual(auditActionLabel("wazuh.agent.restart", "ошибка: ECONNREFUSED"), { label: "не удалось: перезапустил агента Wazuh", failed: true });
+  assert.equal(auditActionLabel("wazuh.agent.group.add", "web · ошибка: 404").failed, true);
+  assert.equal(auditActionLabel("wazuh.group.conf", "ошибка: bad xml · sha256:abcd").failed, true);
+  assert.equal(auditActionLabel("wazuh.rules.save", "sha256:abcd").failed, false);
+  assert.equal(auditActionLabel("wazuh.rules.validate", "ошибка: line 3").label, "проверил правила Wazuh: есть ошибки");
+  assert.equal(auditActionLabel("rule.mute", "unmuted").label, "вернул правило Wazuh в витрины");
+});

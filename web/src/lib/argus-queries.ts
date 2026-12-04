@@ -56,7 +56,10 @@ export type IncidentRow = {
 const LATEST = `SELECT * FROM incidents_current`;
 
 export type IncidentFilter = {
-  status?: string; level?: string; q?: string; page?: number; pageSize?: number; queue?: "open" | "mine" | "unassigned" | "overdue"; user?: string; groupScans?: boolean;
+  status?: string; level?: string; q?: string;
+  /** Точный rule_id (ссылка «N инцидентов» со страницы правил), в отличие от подстроки q. */
+  rule?: string;
+  page?: number; pageSize?: number; queue?: "open" | "mine" | "unassigned" | "overdue"; user?: string; groupScans?: boolean;
   /** Диапазоны (lib/shared/page-filters): окно по first_ts, уровень не ниже/не выше, число событий. */
   ranges?: Partial<IncidentRanges>;
 };
@@ -67,6 +70,10 @@ function incidentConditions(filter: IncidentFilter, params: Record<string, strin
   if (filter.q) {
     having.push(`(positionCaseInsensitiveUTF8(concat(incident_id, ' ', rule_title, ' ', rule_id, ' ', actor_name, ' ', node, ' ', arrayStringConcat(sources, ' ')), {q:String}) > 0)`);
     params.q = filter.q;
+  }
+  if (filter.rule) {
+    having.push("rule_id = {rule:String}");
+    params.rule = filter.rule;
   }
   if (isIncidentStatus(filter.status)) {
     having.push("status = {status:String}");

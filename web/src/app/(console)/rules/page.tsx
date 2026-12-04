@@ -154,7 +154,7 @@ export default async function RulesPage({ searchParams }: PageProps<"/rules">) {
                         {showProfile && <TableCell className="text-[13px]">{r.Profile || <span className="text-muted-foreground">по умолчанию</span>}</TableCell>}
                         <TableCell className="text-right font-mono text-sm tabular-nums">
                           {fpRes.error ? <span className="text-muted-foreground">—</span> : s?.total ? (
-                            <Link href={`/incidents?q=${encodeURIComponent(r.ID)}&range=30d`} className="text-[var(--ring)] hover:underline" title="Инциденты этого правила">{fmtNum(s.total)}</Link>
+                            <Link href={`/incidents?rule=${encodeURIComponent(r.ID)}&range=30d`} className="text-[var(--ring)] hover:underline" title="Инциденты этого правила">{fmtNum(s.total)}</Link>
                           ) : <span className="text-muted-foreground">0</span>}
                         </TableCell>
                         <TableCell className="text-right font-mono text-sm tabular-nums whitespace-nowrap">

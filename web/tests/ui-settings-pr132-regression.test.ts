@@ -6,7 +6,7 @@ import { formData, installNextMocks, loadAuth } from "./_next-mock";
 import { html, stripTags } from "./_render";
 import { inTime } from "../src/lib/shared/filters";
 import { parseIncidentRanges } from "../src/lib/shared/page-filters";
-import { responseView } from "../src/lib/shared/settings-view";
+import { auditActionLabel, responseView } from "../src/lib/shared/settings-view";
 
 const mocks = installNextMocks();
 const auth = loadAuth();
@@ -91,4 +91,26 @@ test("PR132: 30-day rule count links to a time-filtered incident list", async (t
   assert.equal(inTime("2026-11-26 12:00:00", time, now), true);
   assert.equal(inTime("2026-10-01 12:00:00", time, now), false,
     "an incident outside the counted 30 days must not enter the linked list");
+});
+
+test("PR132: a failed Wazuh restart must not look completed in audit", async (t) => {
+  const manage = require("../src/lib/manage-actions") as typeof import("../src/lib/manage-actions");
+  const previous = mocks.wazuh.restartAgent;
+  mocks.wazuh.restartAgent = async () => { throw new Error("ECONNREFUSED"); };
+  t.after(() => {
+    if (previous) mocks.wazuh.restartAgent = previous;
+    else delete mocks.wazuh.restartAgent;
+  });
+
+  const result = await manage.restartAgentAction(formData({ agent_id: "001" }));
+  assert.ok(result.error);
+  assert.equal(mocks.audit.length, 1);
+  const entry = mocks.audit[0];
+  assert.equal(entry.action, "wazuh.agent.restart");
+  assert.match(entry.detail, /^ошибка:/);
+
+  const view = auditActionLabel(entry.action, entry.detail);
+  assert.equal(view.failed, true, "Wazuh reports failure in detail, without a .failed suffix");
+  assert.notEqual(view.label, "перезапустил агента Wazuh");
+  assert.equal(auditActionLabel(entry.action, "").failed, false);
 });

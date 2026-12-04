@@ -49,7 +49,7 @@ function RulesTable({ rows }: { rows: AgreementRule[] }) {
           {rows.map((r) => (
             <TableRow key={r.rule_id} className="border-border/40">
               <TableCell className="min-w-[14rem] whitespace-normal">
-                <Link href={`/incidents?q=${encodeURIComponent(r.rule_id)}`} className="block text-sm text-foreground hover:text-[var(--ring)] hover:underline" title="Инциденты этого правила">
+                <Link href={`/incidents?rule=${encodeURIComponent(r.rule_id)}`} className="block text-sm text-foreground hover:text-[var(--ring)] hover:underline" title="Инциденты этого правила">
                   {r.rule_title || r.rule_id}
                 </Link>
                 <span className="font-mono text-[12px] text-muted-foreground">{r.rule_id}</span>

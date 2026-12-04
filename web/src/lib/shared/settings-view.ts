@@ -50,6 +50,8 @@ const AUDIT_LABELS: Record<string, string> = {
   "user.password.reset": "сбросил пароль пользователю",
   "user.totp": "настроил 2FA",
   "wazuh.agent.restart": "перезапустил агента Wazuh",
+  "wazuh.agent.group.add": "добавил агента Wazuh в группу",
+  "wazuh.agent.group.remove": "убрал агента Wazuh из группы",
   "wazuh.group.conf": "изменил конфигурацию группы Wazuh",
   "wazuh.group.create": "создал группу Wazuh",
   "wazuh.group.delete": "удалил группу Wazuh",
@@ -71,15 +73,28 @@ const RESPOND_OPS: Record<string, string> = {
   "respond.exclude_revoke": "отзыв исключения из автоблокировки",
 };
 
-/** Подпись действия журнала; неизвестное — как есть. failed-вариант — «не удалось: …». */
+/**
+ * Отказ без суффикса .failed: действия Wazuh (manage-actions) пишут ошибку в
+ * подробности — «ошибка: …» в начале или после «группа · ».
+ */
+const DETAIL_FAILED = /(?:^|·\s*)ошибка:/;
+
+/** Подпись действия журнала; неизвестное — как есть. Отказ — «не удалось: …» и failed. */
 export function auditActionLabel(action: string, detail = ""): { label: string; failed: boolean } {
   const op = RESPOND_OPS[action];
   if (op) return /^запрос(?:\s|·|$)/.test(detail.trim()) ? { label: `запрос: ${op}`, failed: false } : { label: `итог: ${op}`, failed: false };
-  const failed = action.endsWith(".failed") && action !== "session.login.failed";
-  const base = failed ? action.slice(0, -".failed".length) : action;
+  const suffixFailed = action.endsWith(".failed") && action !== "session.login.failed";
+  const base = suffixFailed ? action.slice(0, -".failed".length) : action;
+  const failed = suffixFailed || action === "session.login.failed" || DETAIL_FAILED.test(detail.trim());
+  if (action === "rule.mute" && (detail === "muted" || detail === "unmuted")) {
+    return { label: detail === "muted" ? "заглушил правило Wazuh" : "вернул правило Wazuh в витрины", failed: false };
+  }
+  // Проверка правил выполнена, но нашла ошибки в XML: это итог проверки, а не сбой действия.
+  if (action === "wazuh.rules.validate" && failed) return { label: "проверил правила Wazuh: есть ошибки", failed };
   const label = AUDIT_LABELS[action] ?? AUDIT_LABELS[base];
-  if (!label) return { label: action, failed: failed || action === "session.login.failed" };
-  return { label: failed ? `не удалось: ${label}` : label, failed: failed || action === "session.login.failed" };
+  if (!label) return { label: action, failed };
+  const notDone = suffixFailed || (failed && action !== "session.login.failed");
+  return { label: notDone ? `не удалось: ${label}` : label, failed };
 }
 
 export type ResponseRowLike = { ip: string; mode: string; executor: string; dry_run: number; ok: number; detail: string };
