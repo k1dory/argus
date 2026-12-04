@@ -28,6 +28,7 @@ npm run build && npm start
 | `ARGUS_TRIAGE_ISSUER_TOKEN`, `ARGUS_TRIAGE_SESSION_REQUESTS`, `ARGUS_TRIAGE_ANCHOR_MAX_SPREAD` | учётка-эмитент сессий разбора (`POST /api/triage/sessions`), бюджет запросов на сессию (100), порог частых значений для якорей (5) |
 | `ARGUS_INTEGRATION_WAZUH` | `1` — разделы модуля Wazuh (`/wazuh/*`), индекс `alerts` в поиске |
 | `ARGUS_SESSION_IDLE_HOURS`, `ARGUS_SESSION_MAX_HOURS`, `ARGUS_SSO_SESSION_MAX_HOURS` | скользящая сессия консоли: продлевается при активности на «простой» (12 ч), но не дальше потолка от входа — локальная 168 ч (7 суток), SSO 12 ч (роль из групп IdP пересматривается при повторном входе) |
+| `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_SERVICE_NAME` | трассировка запросов консоли (OpenTelemetry, OTLP/HTTP protobuf): без адреса выключена. Спаны: запрос страницы/API, рендер, каждый запрос к ClickHouse (`clickhouse SELECT events` — операция и таблица, без SQL и параметров), вызовы движка. До отправки из спанов вырезаются query-строки URL, SQL, заголовки и похожие на секреты тексты ошибок; статика, live-tail и `/api/version` не трассируются |
 | `TRUSTED_PROXY`, `SESSION_SECURE` | доверять `X-Forwarded-For` за Caddy; кука без `Secure` для `http://127.0.0.1:3001` на стенде |
 | `OIDC_*` | SSO через IdP (см. `src/lib/oidc.ts`) |
 | `APP_VERSION` | версия в шапке (build-arg из `VERSION`) |
