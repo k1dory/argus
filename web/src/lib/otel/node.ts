@@ -35,14 +35,25 @@ const provider = new NodeTracerProvider({
 });
 provider.register();
 
-/** Остановка (SIGTERM/SIGINT): дослать накопленный батч, но не дольше FLUSH_MS.
- *  Если кроме нас обработчиков нет — завершаемся сами, как сделал бы Node. */
+/** Остановка (SIGTERM/SIGINT). Next ставит свой обработчик: дожидается
+ *  завершения запросов и зовёт process.exit. Провайдер до этого не гасим —
+ *  спаны, заканчивающиеся при дренаже, ещё принимаются; перехватываем сам
+ *  выход: сначала досылка батча (не дольше FLUSH_MS), потом настоящий exit.
+ *  Если кроме нас обработчиков нет — выходим сами, как сделал бы Node. */
 const FLUSH_MS = 3000;
+const realExit = process.exit.bind(process);
+let exiting = false;
+function flushThenExit(code: number): void {
+  if (exiting) return;
+  exiting = true;
+  void Promise.race([provider.forceFlush(), new Promise((r) => setTimeout(r, FLUSH_MS))])
+    .catch(() => undefined)
+    .finally(() => realExit(code));
+}
 for (const sig of ["SIGTERM", "SIGINT"] as const) {
   process.once(sig, () => {
-    const alone = process.listenerCount(sig) === 0;
-    void Promise.race([provider.shutdown(), new Promise((r) => setTimeout(r, FLUSH_MS).unref())])
-      .catch(() => undefined)
-      .finally(() => { if (alone) process.exit(sig === "SIGTERM" ? 143 : 130); });
+    const fallback = sig === "SIGTERM" ? 143 : 130;
+    process.exit = ((code?: number | string | null) => flushThenExit(typeof code === "number" ? code : fallback)) as typeof process.exit;
+    if (process.listenerCount(sig) === 0) flushThenExit(fallback);
   });
 }

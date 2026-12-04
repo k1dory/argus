@@ -54,12 +54,14 @@ export function maskPath(path: string): string {
 function routeOf(attrs: Record<string, unknown>): string | null {
   for (const k of ["http.route", "next.route"]) {
     const v = attrs[k];
-    if (typeof v === "string" && v.startsWith("/")) return v;
+    // NEXT_OTEL_VERBOSE: Next кладёт в next.route исходный pathname — это не шаблон.
+    if (typeof v === "string" && isRouteTemplate(v)) return v;
   }
   return null;
 }
 
 const PATH_KEYS = new Set(["http.target", "url.path"]);
+const ROUTE_KEYS = new Set(["http.route", "next.route"]);
 
 /** Атрибуты с URL: из них убирается query — в запросах к ClickHouse там параметры с ПДн. */
 const URL_KEYS = new Set(["http.url", "url.full", "http.target", "url.query", "next.rsc", "http.request.url"]);
@@ -75,7 +77,13 @@ export function stripQuery(v: string): string {
 /** Любые URL внутри текста — без query: Next кладёт полный адрес запроса и в
  *  свои атрибуты (next.span_name), поэтому чистятся все строковые значения. */
 function scrubUrls(v: string): string {
-  return v.replace(/(https?:\/\/[^\s?#]+)[?#]\S*/g, "$1");
+  return v.replace(/[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi, (u) => maskUrl(u));
+}
+
+/** Шаблон маршрута Next: есть «[сегмент]» или все сегменты статические. */
+export function isRouteTemplate(v: string): boolean {
+  if (!v.startsWith("/")) return false;
+  return stripQuery(v).split("/").every((seg) => seg === "" || /^\[{1,2}\.{0,3}[\w-]+\]{1,2}$/.test(seg) || STATIC_SEGMENTS.has(seg.toLowerCase()));
 }
 
 export function redactAttributes<T extends Record<string, unknown>>(attrs: T): T {
@@ -85,6 +93,7 @@ export function redactAttributes<T extends Record<string, unknown>>(attrs: T): T
     if (DROP_KEY.test(k)) continue;
     // Текст ошибки не уходит вовсе (email, SQL, секреты): тип ошибки — в exception.type / error.type.
     if (PATH_KEYS.has(k) && typeof v === "string") out[k] = route ?? maskPath(v);
+    else if (ROUTE_KEYS.has(k) && typeof v === "string") out[k] = isRouteTemplate(v) ? v : maskPath(v);
     else if (URL_KEYS.has(k) && typeof v === "string") out[k] = maskUrl(v);
     else if (typeof v === "string") out[k] = scrubUrls(v);
     else if (Array.isArray(v)) out[k] = v.map((x) => (typeof x === "string" ? scrubUrls(x) : x));
@@ -102,6 +111,8 @@ export function maskUrl(v: string): string {
 }
 
 /** Имя спана fetch у Next — «fetch GET http://clickhouse:8123/?query=…»: query убирается и отсюда. */
+/** Имя спана: URL — без query и значений в пути; «GET /actors/i.petrov» → «GET /actors/:id»
+ *  (шаблоны вида «/actors/[id]» не трогаются). */
 export function redactSpanName(name: string): string {
-  return scrubUrls(name);
+  return scrubUrls(name).replace(/(^|\s)(\/[^\s]*)/g, (m, pre: string, path: string) => pre + (isRouteTemplate(path) ? path : maskPath(path)));
 }

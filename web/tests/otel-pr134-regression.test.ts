@@ -2,16 +2,21 @@ import { after, before, beforeEach, mock, test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { context, propagation, trace, SpanKind } from "@opentelemetry/api";
 import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-proto";
 import { NodeTracerProvider } from "@opentelemetry/sdk-trace-node";
 import type { ReadableSpan, SpanExporter } from "@opentelemetry/sdk-trace-base";
 import { getTracer } from "next/dist/server/lib/trace/tracer";
 import { BaseServerSpan, AppRouteRouteHandlersSpan } from "next/dist/server/lib/trace/constants";
+import { createPatchedFetcher } from "next/dist/server/lib/patch-fetch";
+import type { WorkStore } from "next/dist/server/app-render/work-async-storage.external";
+import type { WorkUnitStore } from "next/dist/server/app-render/work-unit-async-storage.external";
 import { register } from "../src/instrumentation";
 
 const configured = {
   NEXT_RUNTIME: "nodejs",
+  NEXT_OTEL_FETCH_DISABLED: "0",
   OTEL_SDK_DISABLED: "false",
   OTEL_TRACES_EXPORTER: "otlp",
   OTEL_EXPORTER_OTLP_ENDPOINT: "http://collector.invalid:4318",
@@ -171,3 +176,93 @@ test("PR134: SIGTERM flushes the pending batch", () => {
   assert.ifError(result.error);
   assert.match(result.stdout, /EXPORTED:shutdown-canary/, result.stderr);
 });
+
+test("PR134 R2: engine fetch paths are redacted in every exported field", async () => {
+  const fetcher = createPatchedFetcher(async () => new Response(null, { status: 204 }), {
+    workAsyncStorage: new AsyncLocalStorage<WorkStore>(),
+    workUnitAsyncStorage: new AsyncLocalStorage<WorkUnitStore>(),
+  });
+  await fetcher("http://engine.invalid/incidents/INC_CANARY/workflow", { method: "POST" });
+  await provider.forceFlush();
+  assert.equal(sent.length, 1);
+  assert.doesNotMatch(exportedText(), /INC_CANARY/);
+});
+
+test("PR134 R2: verbose rendering must not export the raw next.route", async () => {
+  const previous = process.env.NEXT_OTEL_VERBOSE;
+  try {
+    process.env.NEXT_OTEL_VERBOSE = "1";
+    // BaseServer.renderToResponse records pathname before matching the route.
+    getTracer().trace(BaseServerSpan.renderToResponse, {
+      spanName: "rendering page",
+      attributes: { "next.route": "/actors/PERSON_CANARY" },
+    }, () => {});
+  } finally {
+    if (previous === undefined) delete process.env.NEXT_OTEL_VERBOSE;
+    else process.env.NEXT_OTEL_VERBOSE = previous;
+  }
+  await provider.forceFlush();
+  assert.equal(sent.length, 1);
+  assert.doesNotMatch(exportedText(), /PERSON_CANARY/);
+});
+
+for (const drainMs of [0, 200]) {
+  test(`PR134 R2: Next shutdown preserves queued and active spans (drain=${drainMs})`, () => {
+    // Exercise Next startServer/cleanup; replace sockets and application loading.
+    const child = String.raw`
+      import { createRequire } from "node:module";
+      import { EventEmitter } from "node:events";
+      import { writeSync } from "node:fs";
+      import http from "node:http";
+      import { trace } from "@opentelemetry/api";
+      import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-proto";
+      const require = createRequire(import.meta.url);
+      let active;
+      const server = new EventEmitter();
+      server.address = () => ({ address: "127.0.0.1", port: 3000 });
+      server.listen = () => { queueMicrotask(() => server.emit("listening")); return server; };
+      server.close = (done) => {
+        setTimeout(() => { active.end(); done(); }, ${drainMs});
+        return server;
+      };
+      http.createServer = () => server;
+      const routerPath = require.resolve("next/dist/server/lib/router-server");
+      require.cache[routerPath] = {
+        id: routerPath, filename: routerPath, loaded: true,
+        exports: { initialize: async () => ({
+          distDir: ".next",
+          requestHandler: async () => {}, upgradeHandler: async () => {},
+          server: { close: async () => {} },
+        }) },
+      };
+      OTLPTraceExporter.prototype.export = function (spans, done) {
+        setTimeout(() => {
+          for (const span of spans) writeSync(1, "EXPORTED:" + span.name + "\n");
+          done({ code: 0 });
+        }, 50);
+      };
+      const { startServer } = require("next/dist/server/lib/start-server");
+      await startServer({ dir: process.cwd(), port: 3000, hostname: "127.0.0.1", isDev: false });
+      const { register } = await import("./src/instrumentation.ts");
+      await register();
+      trace.getTracer("review").startSpan("queued-canary").end();
+      active = trace.getTracer("review").startSpan("active-canary");
+      setTimeout(() => process.exit(99), 4000);
+      process.kill(process.pid, "SIGTERM");
+    `;
+    const result = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", child], {
+      cwd: new URL("../", import.meta.url),
+      env: {
+        NODE_ENV: "production", NEXT_RUNTIME: "nodejs", TSX_DISABLE_CACHE: "1",
+        NEXT_TELEMETRY_DISABLED: "1",
+        OTEL_EXPORTER_OTLP_ENDPOINT: "http://collector.invalid:4318",
+        OTEL_BSP_SCHEDULE_DELAY: "60000",
+      },
+      encoding: "utf8", timeout: 5000,
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, 143, result.stderr);
+    assert.match(result.stdout, /EXPORTED:queued-canary/, result.stderr);
+    assert.match(result.stdout, /EXPORTED:active-canary/, result.stderr);
+  });
+}

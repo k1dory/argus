@@ -93,7 +93,7 @@ test("URL с параметрами в любом атрибуте (next.span_na
     "tags": ["see http://x/a?token=1", 5],
   });
   assert.equal(out["next.span_name"], "fetch POST http://localhost:18123/");
-  assert.deepEqual(out["tags"], ["see http://x/a", 5]);
+  assert.deepEqual(out["tags"], ["see http://x/:id", 5], "значение в пути тоже маскируется");
 });
 
 test("пути без значений: статические сегменты остаются, прочее — :id", async () => {
