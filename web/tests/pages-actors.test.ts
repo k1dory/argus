@@ -437,3 +437,55 @@ test("PR131: число учёток без владельца не выдаёт
   assert.match(text, /Без владельца\D*(?:31|30\+|≥\s*30)\s+учёток/,
     "нужен полный итог или явная нижняя граница; ровно 30 — неверно");
 });
+
+test("PR131: пустая неполная выборка не означает, что все учётки привязаны", async () => {
+  await auth.createSession("analyst1", "analyst");
+  const bound = Array.from({ length: 90 }, (_, i) => ({
+    actor_name: `bound_${i}`, count: 100 - i,
+    first_ts: TS, last_ts: TS, sources: ["linux.auth"],
+  }));
+  const candidates = [...bound, {
+    actor_name: "unbound_tail", count: 1,
+    first_ts: TS, last_ts: TS, sources: ["linux.auth"],
+  }];
+  routes.unshift(
+    {
+      when: (s) => s.includes("GROUP BY actor_name") && s.includes("groupUniqArray(5)(source)"),
+      rows: (p) => candidates.slice(0, Number(p.get("param_limit"))),
+    },
+    {
+      when: (s) => s.includes("FROM identity_aliases"),
+      rows: () => bound.map((r) => alias("i.petrov", "login", r.actor_name)),
+    },
+  );
+  const text = await pageText(await actorsPage.default(props()));
+  assert.doesNotMatch(text, /Все учётки.*связаны с людьми/,
+    "91-я учётка не привязана, но не попала в пул кандидатов");
+  assert.match(text, /может быть больше|неполная|неполон/,
+    "неполнота должна быть видна и при нуле найденных учёток");
+});
+
+test("PR131: смена вкладки сохраняет окно с заданным только концом", async () => {
+  await auth.createSession("analyst1", "analyst");
+  const windows: (string | null)[][] = [];
+  const activity = routes.find((r) => r.when("GROUP BY hits FROM events"))!;
+  const original = activity.rows;
+  activity.rows = (p) => {
+    windows.push([p.get("param_from"), p.get("param_to")]);
+    return original(p);
+  };
+  const tree = await actorsPage.default(props({}, {
+    range: "30d", to: "2026-11-27T00:00",
+  }));
+  const markup = html(tree as React.ReactElement);
+  const href = /href="([^"]*show=service[^"]*)"/.exec(markup)?.[1];
+  assert.ok(href, "вкладка служебных персон доступна");
+  const next = new URL(href.replace(/&amp;/g, "&"), "https://argus.test");
+  await actorsPage.default(props({}, Object.fromEntries(next.searchParams)));
+  assert.equal(windows.length, 2);
+  assert.deepEqual(windows[0], [
+    "2026-10-28 00:00:00.000", "2026-11-27 00:00:00.000",
+  ]);
+  assert.deepEqual(windows[1], windows[0],
+    "смена вкладки не должна сокращать окно с 30 дней до суток");
+});

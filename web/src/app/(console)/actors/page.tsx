@@ -54,7 +54,9 @@ export default async function ActorsPage({ searchParams }: PageProps<"/actors">)
     const q = new URLSearchParams();
     for (const k of THRESHOLDS) { const v = getParam(sp, k); if (v !== undefined) q.set(k, v); }
     if (!dropWindow) for (const k of ["from", "to"]) { const v = getParam(sp, k); if (v !== undefined) q.set(k, v); }
-    if (!window || dropWindow) q.set("range", range);
+    // Пресет сохраняется всегда: при окне, заданном только концом (to), начало
+    // считается от него — без range окно сжалось бы до суток.
+    q.set("range", range);
     if (tab !== "all") q.set("show", tab);
     for (const [k, v] of Object.entries(patch)) { if (v === null) q.delete(k); else q.set(k, v); }
     const s = q.toString();
@@ -122,7 +124,11 @@ export default async function ActorsPage({ searchParams }: PageProps<"/actors">)
           <AlertDescription>{ur.error}</AlertDescription>
         </Alert>
       ) : unbound.length === 0 ? (
-        <Empty>Все учётки, активные {periodLabel}, связаны с людьми.</Empty>
+        unboundMore ? (
+          <Empty>Среди самых активных учёток {periodLabel} все связаны с людьми, но проверены не все — учёток без владельца может быть больше.</Empty>
+        ) : (
+          <Empty>Все учётки, активные {periodLabel}, связаны с людьми.</Empty>
+        )
       ) : (
         <div className="space-y-3">
           {unboundTable(unbound.slice(0, UNBOUND_SHOWN))}
@@ -188,7 +194,7 @@ export default async function ActorsPage({ searchParams }: PageProps<"/actors">)
           />
           <StatTile
             label="Без владельца" value={ur.ok ? unboundTotal : "—"} unit="учёток"
-            tone={!ur.ok ? "muted" : unbound.length > 0 ? "warn" : "ok"} sub={`в журнале ${periodLabel}`} href={unbound.length > 0 ? "#unbound" : undefined}
+            tone={!ur.ok ? "muted" : unbound.length > 0 ? "warn" : unboundMore ? "muted" : "ok"} sub={`в журнале ${periodLabel}`} href={unbound.length > 0 ? "#unbound" : undefined}
           />
           <StatTile
             label="Последняя активность" size="sm"
