@@ -56,7 +56,10 @@ export type IncidentRow = {
 const LATEST = `SELECT * FROM incidents_current`;
 
 export type IncidentFilter = {
-  status?: string; level?: string; q?: string; page?: number; pageSize?: number; queue?: "open" | "mine" | "unassigned" | "overdue"; user?: string; groupScans?: boolean;
+  status?: string; level?: string; q?: string;
+  /** Точный rule_id (ссылка «N инцидентов» со страницы правил), в отличие от подстроки q. */
+  rule?: string;
+  page?: number; pageSize?: number; queue?: "open" | "mine" | "unassigned" | "overdue"; user?: string; groupScans?: boolean;
   /** Диапазоны (lib/shared/page-filters): окно по first_ts, уровень не ниже/не выше, число событий. */
   ranges?: Partial<IncidentRanges>;
 };
@@ -67,6 +70,10 @@ function incidentConditions(filter: IncidentFilter, params: Record<string, strin
   if (filter.q) {
     having.push(`(positionCaseInsensitiveUTF8(concat(incident_id, ' ', rule_title, ' ', rule_id, ' ', actor_name, ' ', node, ' ', arrayStringConcat(sources, ' ')), {q:String}) > 0)`);
     params.q = filter.q;
+  }
+  if (filter.rule) {
+    having.push("rule_id = {rule:String}");
+    params.rule = filter.rule;
   }
   if (isIncidentStatus(filter.status)) {
     having.push("status = {status:String}");
@@ -972,15 +979,20 @@ export async function auditTail(limit = 100): Promise<AuditRow[]> {
 
 /* ===== Ложные срабатывания по правилам (30 дней) ===== */
 
-export type RuleFP = { rule_id: string; total: number; false_positive: number; closed: number };
+// Окно — по first_ts, как фильтр периода на /incidents: ссылка «N инцидентов» со страницы
+// правил (range=30d) открывает ровно те инциденты, что посчитаны здесь.
+
+/** title — название правила из последнего инцидента: страница правил показывает его, когда движок не отвечает. */
+export type RuleFP = { rule_id: string; total: number; false_positive: number; closed: number; title?: string; level?: string };
 
 export async function rulesFalsePositives(): Promise<Record<string, RuleFP>> {
-  const rows = await chQuery<{ rule_id: string; total: string; fp: string; closed: string }>(
-    `SELECT rule_id, count() AS total, countIf(status = 'false_positive') AS fp, countIf(status = 'closed') AS closed
-     FROM (${LATEST}) WHERE created_at >= now() - INTERVAL 30 DAY GROUP BY rule_id`,
+  const rows = await chQuery<{ rule_id: string; total: string; fp: string; closed: string; title: string; level: string }>(
+    `SELECT rule_id, count() AS total, countIf(status = 'false_positive') AS fp, countIf(status = 'closed') AS closed,
+            argMax(rule_title, created_at) AS title, argMax(level, created_at) AS level
+     FROM (${LATEST}) WHERE first_ts >= now() - INTERVAL 30 DAY GROUP BY rule_id`,
   );
   const out: Record<string, RuleFP> = {};
-  for (const r of rows) out[r.rule_id] = { rule_id: r.rule_id, total: Number(r.total), false_positive: Number(r.fp), closed: Number(r.closed) };
+  for (const r of rows) out[r.rule_id] = { rule_id: r.rule_id, total: Number(r.total), false_positive: Number(r.fp), closed: Number(r.closed), title: r.title || undefined, level: r.level || undefined };
   return out;
 }
 
