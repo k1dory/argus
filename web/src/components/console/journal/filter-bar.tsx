@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { Search as SearchIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -10,6 +10,7 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectVa
 import { journalHref, MAX_Q_LEN, SEV_MAX_OPTIONS, SEV_OPTIONS, type JournalFilters } from "@/lib/shared/journal";
 import { addQueryTerm } from "@/lib/shared/query-fields";
 import { QuerySyntaxHelp } from "@/components/console/query-syntax";
+import { useDraft } from "@/components/console/use-draft";
 
 const ANY = "__any"; // Radix Select не принимает пустое значение пункта
 
@@ -20,11 +21,11 @@ const HINT = "sshd actor:i.petrov -outcome:allow";
 export function JournalFilterBar({ filters, sources, hosts }: { filters: JournalFilters; sources: string[]; hosts: string[] }) {
   const router = useRouter();
   const [pending, start] = useTransition();
-  const [q, setQ] = useState(filters.q);
-  const [source, setSource] = useState(filters.source ?? ANY);
-  const [host, setHost] = useState(filters.host ?? ANY);
-  const [sev, setSev] = useState(filters.sev ? String(filters.sev) : ANY);
-  const [sevMax, setSevMax] = useState(filters.sevMax !== undefined ? String(filters.sevMax) : ANY);
+  const [q, setQ] = useDraft(filters.q);
+  const [source, setSource] = useDraft(filters.source ?? ANY);
+  const [host, setHost] = useDraft(filters.host ?? ANY);
+  const [sev, setSev] = useDraft(filters.sev ? String(filters.sev) : ANY);
+  const [sevMax, setSevMax] = useDraft(filters.sevMax !== undefined ? String(filters.sevMax) : ANY);
   // Выбранный в URL порог, которого нет среди пресетов (level_max=6), показываем как есть.
   const sevMaxOpts = filters.sevMax !== undefined && !SEV_MAX_OPTIONS.some((o) => o.value === String(filters.sevMax))
     ? [...SEV_MAX_OPTIONS, { value: String(filters.sevMax), label: `≤ ${filters.sevMax}` }]
@@ -32,9 +33,9 @@ export function JournalFilterBar({ filters, sources, hosts }: { filters: Journal
   const sevOpts = filters.sev !== undefined && !SEV_OPTIONS.some((o) => o.value === String(filters.sev))
     ? [...SEV_OPTIONS, { value: String(filters.sev), label: `≥ ${filters.sev}` }]
     : SEV_OPTIONS;
-  const [rule, setRule] = useState(filters.rule ?? "");
-  const [from, setFrom] = useState(filters.from ?? "");
-  const [to, setTo] = useState(filters.to ?? "");
+  const [rule, setRule] = useDraft(filters.rule ?? "");
+  const [from, setFrom] = useDraft(filters.from ?? "");
+  const [to, setTo] = useDraft(filters.to ?? "");
   // Выбранное значение показываем, даже если в окне его больше нет.
   const sourceOpts = filters.source && !sources.includes(filters.source) ? [filters.source, ...sources] : sources;
   const hostOpts = filters.host && !hosts.includes(filters.host) ? [filters.host, ...hosts] : hosts;

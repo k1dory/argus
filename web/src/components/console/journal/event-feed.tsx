@@ -101,7 +101,10 @@ export function EventFeed({ initial, incidents: initialIncidents, filters, curso
       return next;
     });
 
-  const groups = groupFeedByDay(rows, (r) => r.time);
+  // Порядок показа — по времени события, как у выдачи сервера (ORDER BY ts DESC):
+  // tail кладёт новые сверху по времени приёма, и запоздавшее вчерашнее событие
+  // после полуночи дало бы «вчера → сегодня → вчера» — две группы с одним днём.
+  const groups = groupFeedByDay(byTimeDesc(rows), (r) => r.time);
 
   return (
     <div className="flex min-w-0 flex-col">
@@ -134,8 +137,8 @@ export function EventFeed({ initial, incidents: initialIncidents, filters, curso
         <p className="px-4 py-12 text-center text-[13px] text-muted-foreground">Событий нет — расширьте интервал или уберите фильтры.</p>
       ) : (
         <div className="px-1.5 pb-1.5" role="region" aria-label="События">
-          {groups.map((g) => (
-            <FeedDay key={g.key} heading={g.heading} sticky>
+          {groups.map((g, gi) => (
+            <FeedDay key={`${g.key}#${gi}`} heading={g.heading} sticky>
               {g.items.map((e) => (
                 <EventRow
                   key={e.id}
@@ -154,6 +157,11 @@ export function EventFeed({ initial, incidents: initialIncidents, filters, curso
       )}
     </div>
   );
+}
+
+/** Устойчивая сортировка по времени события, новые сверху (время — «YYYY-MM-DD HH:MM:SS», строки сравнимы). */
+function byTimeDesc(rows: JournalEvent[]): JournalEvent[] {
+  return rows.map((r, i) => ({ r, i })).sort((a, b) => (a.r.time < b.r.time ? 1 : a.r.time > b.r.time ? -1 : a.i - b.i)).map((x) => x.r);
 }
 
 const KIND_ICON: Record<EventKind, LucideIcon> = {

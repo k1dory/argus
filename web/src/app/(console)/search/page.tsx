@@ -100,8 +100,9 @@ export default async function SearchPage({ searchParams }: PageProps<"/search">)
             items={availableIndexes().map((k) => ({ key: k, label: INDEX_LABEL[k], href: href({ index: k, page: undefined, level_min: undefined, level_max: undefined }) }))}
           />
         )}
+        {/* Без key по URL: перемонтирование стирало бы неотправленный запрос при смене периода. */}
         <SearchForm
-          key={query({}).toString()}
+          key={input.index}
           index={input.index}
           q={input.q}
           range={input.range}

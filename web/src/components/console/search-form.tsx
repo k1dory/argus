@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { Search as SearchIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -9,6 +9,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { QuerySyntaxHelp } from "@/components/console/query-syntax";
 import { addQueryTerm } from "@/lib/shared/query-fields";
+import { useDraft } from "@/components/console/use-draft";
 
 const ANY = "__any"; // Radix Select не принимает пустое значение пункта
 
@@ -33,15 +34,17 @@ export type SearchFormProps = {
  * кнопкой «Искать» или Enter в любом поле — введённый запрос не теряется
  * (раньше интервал и уровень жили в отдельной форме с «Применить»).
  * Без JS форма уходит обычным GET; с JS — router.push без пустых параметров.
+ * Поля — черновики над URL (useDraft): смена периода в шапке не стирает
+ * неотправленный запрос, а изменённый снаружи фильтр сразу виден в поле.
  */
 export function SearchForm(p: SearchFormProps) {
   const router = useRouter();
   const [pending, start] = useTransition();
-  const [q, setQ] = useState(p.q);
-  const [from, setFrom] = useState(p.from ?? "");
-  const [to, setTo] = useState(p.to ?? "");
-  const [min, setMin] = useState(p.levelMin !== undefined ? String(p.levelMin) : ANY);
-  const [max, setMax] = useState(p.levelMax !== undefined ? String(p.levelMax) : ANY);
+  const [q, setQ] = useDraft(p.q);
+  const [from, setFrom] = useDraft(p.from ?? "");
+  const [to, setTo] = useDraft(p.to ?? "");
+  const [min, setMin] = useDraft(p.levelMin !== undefined ? String(p.levelMin) : ANY);
+  const [max, setMax] = useDraft(p.levelMax !== undefined ? String(p.levelMax) : ANY);
   const levels = Array.from({ length: p.levelTop + 1 }, (_, i) => String(i));
 
   const submit = (e: React.FormEvent) => {
