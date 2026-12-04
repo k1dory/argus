@@ -31,11 +31,40 @@ export function skipRequest(attrs: Record<string, unknown>): boolean {
 
 /* ===== Вырезание данных ===== */
 
+/* ===== Пути ===== */
+
+/** Статические сегменты маршрутов консоли (app/**): всё прочее в пути — значение
+ *  (person_id, ID инцидента, имя группы) и заменяется на «:id». Проверяется тестом
+ *  по дереву app/, чтобы новый маршрут не утёк значениями. */
+export const STATIC_SEGMENTS = new Set([
+  "actors", "lookup", "by-alias", "incidents", "events", "search", "dashboards", "edit", "sources", "rules", "agreement",
+  "settings", "wazuh", "agents", "alerts", "manage", "groups", "mitre", "policies", "vulnerabilities", "login",
+  "api", "v1", "auth", "oidc", "callback", "triage", "verdicts", "context", "schema", "sessions", "version", "tail",
+  "labels", "identities", "log", "report", "workflow", "analyze", "status", "comment", "export", "stats",
+  "aliases", "markdown",
+]);
+
+/** Путь без значений: «/actors/i.petrov» → «/actors/:id». Query и fragment — прочь. */
+export function maskPath(path: string): string {
+  const p = stripQuery(path);
+  return p.split("/").map((seg, i) => (i === 0 || seg === "" || STATIC_SEGMENTS.has(seg.toLowerCase()) ? seg : ":id")).join("/");
+}
+
+/** Шаблон маршрута Next («/actors/[id]») — если он есть в спане, путь заменяется на него. */
+function routeOf(attrs: Record<string, unknown>): string | null {
+  for (const k of ["http.route", "next.route"]) {
+    const v = attrs[k];
+    if (typeof v === "string" && v.startsWith("/")) return v;
+  }
+  return null;
+}
+
+const PATH_KEYS = new Set(["http.target", "url.path"]);
+
 /** Атрибуты с URL: из них убирается query — в запросах к ClickHouse там параметры с ПДн. */
 const URL_KEYS = new Set(["http.url", "url.full", "http.target", "url.query", "next.rsc", "http.request.url"]);
 /** Атрибуты, которые не уходят вовсе: SQL, заголовки, личность пользователя. */
-const DROP_KEY = /^(?:db\.statement|db\.query\.text|enduser\.|http\.(?:request|response)\.header\.|url\.query$)/;
-const SECRET_HINT = /token|password|passwd|secret|session|authorization|cookie/i;
+const DROP_KEY = /^(?:db\.statement|db\.query\.text|enduser\.|http\.(?:request|response)\.header\.|url\.query$|exception\.(?:message|stacktrace|escaped)$)/;
 
 /** URL без query и fragment; относительный — тоже. */
 export function stripQuery(v: string): string {
@@ -51,15 +80,25 @@ function scrubUrls(v: string): string {
 
 export function redactAttributes<T extends Record<string, unknown>>(attrs: T): T {
   const out: Record<string, unknown> = {};
+  const route = routeOf(attrs);
   for (const [k, v] of Object.entries(attrs)) {
     if (DROP_KEY.test(k)) continue;
-    if (URL_KEYS.has(k) && typeof v === "string") out[k] = stripQuery(v);
-    else if (k === "exception.message" && typeof v === "string" && SECRET_HINT.test(v)) out[k] = "[скрыто: в тексте ошибки похоже на секрет]";
+    // Текст ошибки не уходит вовсе (email, SQL, секреты): тип ошибки — в exception.type / error.type.
+    if (PATH_KEYS.has(k) && typeof v === "string") out[k] = route ?? maskPath(v);
+    else if (URL_KEYS.has(k) && typeof v === "string") out[k] = maskUrl(v);
     else if (typeof v === "string") out[k] = scrubUrls(v);
     else if (Array.isArray(v)) out[k] = v.map((x) => (typeof x === "string" ? scrubUrls(x) : x));
     else out[k] = v;
   }
   return out as T;
+}
+
+/** URL: без query и с путём без значений («http://h/actors/:id»). */
+export function maskUrl(v: string): string {
+  const m = /^([a-z][a-z0-9+.-]*:\/\/[^/?#]*)(.*)$/i.exec(v);
+  if (!m) return maskPath(v);
+  const origin = m[1].replace(/\/\/[^/@]*@/, "//");
+  return origin + maskPath(m[2] || "");
 }
 
 /** Имя спана fetch у Next — «fetch GET http://clickhouse:8123/?query=…»: query убирается и отсюда. */

@@ -1,0 +1,173 @@
+import { after, before, beforeEach, mock, test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { context, propagation, trace, SpanKind } from "@opentelemetry/api";
+import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-proto";
+import { NodeTracerProvider } from "@opentelemetry/sdk-trace-node";
+import type { ReadableSpan, SpanExporter } from "@opentelemetry/sdk-trace-base";
+import { getTracer } from "next/dist/server/lib/trace/tracer";
+import { BaseServerSpan, AppRouteRouteHandlersSpan } from "next/dist/server/lib/trace/constants";
+import { register } from "../src/instrumentation";
+
+const configured = {
+  NEXT_RUNTIME: "nodejs",
+  OTEL_SDK_DISABLED: "false",
+  OTEL_TRACES_EXPORTER: "otlp",
+  OTEL_EXPORTER_OTLP_ENDPOINT: "http://collector.invalid:4318",
+  OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:
+    "http://review:OTLP_PASSWORD_CANARY@collector.invalid:4318/v1/traces?token=OTLP_TOKEN_CANARY",
+  OTEL_BSP_SCHEDULE_DELAY: "60000",
+};
+const saved = new Map(Object.keys(configured).map((key) => [key, process.env[key]]));
+const bootLog: string[] = [];
+let provider: NodeTracerProvider;
+let sent: ReadableSpan[] = [];
+
+before(async () => {
+  Object.assign(process.env, configured);
+  const originalRegister = NodeTracerProvider.prototype.register;
+  mock.method(NodeTracerProvider.prototype, "register", function (this: NodeTracerProvider) {
+    // eslint-disable-next-line @typescript-eslint/no-this-alias -- тесту нужен экземпляр, созданный модулем
+    provider = this;
+    originalRegister.call(this);
+  });
+  mock.method(OTLPTraceExporter.prototype, "export",
+    (spans: ReadableSpan[], done: Parameters<SpanExporter["export"]>[1]) => {
+      sent.push(...spans);
+      done({ code: 0 });
+    });
+  mock.method(console, "log", (...args: unknown[]) => bootLog.push(args.join(" ")));
+  await register();
+  assert.ok(provider);
+});
+
+beforeEach(async () => {
+  await provider.forceFlush();
+  sent = [];
+});
+
+after(async () => {
+  try {
+    await provider?.shutdown();
+  } finally {
+    trace.disable();
+    context.disable();
+    propagation.disable();
+    mock.restoreAll();
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});
+
+// Project inherited fields explicitly: JSON.stringify(span) would miss them.
+function exportedText(): string {
+  return JSON.stringify(sent.map((span) => ({
+    name: span.name,
+    attributes: span.attributes,
+    status: span.status,
+    events: span.events,
+    links: span.links.map((link) => ({
+      attributes: link.attributes,
+      traceState: link.context.traceState?.serialize(),
+    })),
+    resource: span.resource.attributes,
+    traceState: span.spanContext().traceState?.serialize(),
+  })));
+}
+
+test("PR134: person_id must not survive in the request target", async () => {
+  getTracer().trace(BaseServerSpan.handleRequest, {
+    spanName: "GET /actors/[id]",
+    kind: SpanKind.SERVER,
+    attributes: {
+      "http.target": "/actors/i.petrov?range=7d",
+      "http.route": "/actors/[id]",
+      "next.route": "/actors/[id]",
+    },
+  }, () => {});
+  await provider.forceFlush();
+  assert.equal(sent.length, 1);
+  assert.doesNotMatch(exportedText(), /i\.petrov/);
+});
+
+for (const message of ["password=ERROR_CANARY", "invalid email PERSON_CANARY@example.invalid"]) {
+  test("PR134: Next error export removes data: " + message, async () => {
+    const error = new Error(message);
+    await assert.rejects(getTracer().trace(AppRouteRouteHandlersSpan.runHandler,
+      async () => { throw error; }), (caught) => caught === error);
+    await provider.forceFlush();
+    assert.equal(sent.length, 1);
+    assert.doesNotMatch(exportedText(), /ERROR_CANARY|PERSON_CANARY/);
+  });
+}
+
+const incoming = {
+  traceparent: "00-11111111111111111111111111111111-2222222222222222-01",
+  tracestate: "vendor=TRACESTATE_CANARY",
+};
+
+test("PR134: incoming tracestate must not cross the export boundary", async () => {
+  getTracer().withPropagatedContext(incoming, () =>
+    getTracer().trace(BaseServerSpan.handleRequest, {
+      kind: SpanKind.SERVER, attributes: { "http.target": "/login" },
+    }, () => {}));
+  await provider.forceFlush();
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].spanContext().traceId, "11111111111111111111111111111111");
+  assert.doesNotMatch(exportedText(), /TRACESTATE_CANARY/);
+});
+
+for (const path of ["/api/version", "/api/events/tail?since=1"]) {
+  test("PR134: sampled remote parent must not override exclusion: " + path, async () => {
+    let recording = false;
+    getTracer().withPropagatedContext(incoming, () =>
+      getTracer().trace(BaseServerSpan.handleRequest, {
+        kind: SpanKind.SERVER, attributes: { "http.target": path },
+      }, (span) => { recording = span?.isRecording() ?? false; }));
+    await provider.forceFlush();
+    assert.equal(recording, false);
+    assert.equal(sent.length, 0);
+  });
+}
+
+test("PR134: collector credentials must not reach startup logs", () => {
+  assert.doesNotMatch(bootLog.join("\n"), /OTLP_PASSWORD_CANARY|OTLP_TOKEN_CANARY/);
+});
+
+test("PR134: compose exposes the enable/disable controls used by otelEnabled", () => {
+  const compose = readFileSync(new URL("../../docker-compose.yml", import.meta.url), "utf8");
+  const web = compose.split(/^  web:\r?\n/m)[1]?.split(/^  [\w-]+:\s*$/m)[0] ?? "";
+  for (const key of ["OTEL_SDK_DISABLED", "OTEL_TRACES_EXPORTER", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"]) {
+    assert.match(web, new RegExp("^      " + key + ":.*\\$\\{" + key + "(?::[-?][^}]*)?\\}", "m"), key);
+  }
+});
+
+test("PR134: SIGTERM flushes the pending batch", () => {
+  const child = [
+    'import { trace } from "@opentelemetry/api";',
+    'import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-proto";',
+    'OTLPTraceExporter.prototype.export = function (spans, done) {',
+    '  for (const span of spans) console.log("EXPORTED:" + span.name);',
+    '  done({ code: 0 });',
+    '};',
+    'const { register } = await import("./src/instrumentation.ts");',
+    'await register();',
+    'trace.getTracer("review").startSpan("shutdown-canary").end();',
+    'process.kill(process.pid, "SIGTERM");',
+    'setTimeout(() => process.exit(0), 500);',
+  ].join("\n");
+  const result = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", child], {
+    cwd: new URL("../", import.meta.url),
+    env: {
+      NODE_ENV: "test", NEXT_RUNTIME: "nodejs", TSX_DISABLE_CACHE: "1",
+      OTEL_EXPORTER_OTLP_ENDPOINT: "http://collector.invalid:4318",
+      OTEL_BSP_SCHEDULE_DELAY: "60000",
+    },
+    encoding: "utf8", timeout: 5000,
+  });
+  assert.ifError(result.error);
+  assert.match(result.stdout, /EXPORTED:shutdown-canary/, result.stderr);
+});

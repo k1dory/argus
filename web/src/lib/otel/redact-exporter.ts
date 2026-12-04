@@ -18,12 +18,24 @@ export class RedactingExporter implements SpanExporter {
   }
 }
 
+/** spanContext без tracestate: входящий заголовок может нести чужие идентификаторы. */
+function bareContext<C extends { traceState?: unknown }>(ctx: C): C {
+  return { ...ctx, traceState: undefined };
+}
+
 /** Копия спана с вырезанными данными: исходный объект не меняется (прототип — сам спан). */
 export function redactSpan(s: ReadableSpan): ReadableSpan {
   const copy = Object.create(s) as ReadableSpan & Record<string, unknown>;
-  Object.defineProperty(copy, "name", { value: redactSpanName(s.name), enumerable: true });
-  Object.defineProperty(copy, "attributes", { value: redactAttributes(s.attributes), enumerable: true });
-  Object.defineProperty(copy, "events", { value: s.events.map((e) => ({ ...e, attributes: e.attributes ? redactAttributes(e.attributes) : e.attributes })), enumerable: true });
+  const ctx = bareContext(s.spanContext());
+  const def = (k: string, value: unknown) => Object.defineProperty(copy, k, { value, enumerable: true });
+  def("name", redactSpanName(s.name));
+  def("attributes", redactAttributes(s.attributes));
+  // Текст ошибки Next дублирует в status.message — остаётся только код статуса.
+  def("status", { code: s.status.code });
+  def("events", s.events.map((e) => ({ ...e, attributes: e.attributes ? redactAttributes(e.attributes) : e.attributes })));
+  def("links", s.links.map((l) => ({ ...l, context: bareContext(l.context), attributes: l.attributes ? redactAttributes(l.attributes) : l.attributes })));
+  def("spanContext", () => ctx);
+  const parent = (s as { parentSpanContext?: { traceState?: unknown } }).parentSpanContext;
+  if (parent) def("parentSpanContext", bareContext(parent));
   return copy;
 }
-

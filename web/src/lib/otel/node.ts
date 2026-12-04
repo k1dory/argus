@@ -6,17 +6,19 @@
 import { SpanKind, type Attributes, type Context, type Link } from "@opentelemetry/api";
 import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-proto";
 import { resourceFromAttributes } from "@opentelemetry/resources";
-import { BatchSpanProcessor, ParentBasedSampler, SamplingDecision, type Sampler, type SamplingResult } from "@opentelemetry/sdk-trace-base";
+import { AlwaysOnSampler, BatchSpanProcessor, ParentBasedSampler, SamplingDecision, type Sampler, type SamplingResult } from "@opentelemetry/sdk-trace-base";
 import { NodeTracerProvider } from "@opentelemetry/sdk-trace-node";
 import { ATTR_SERVICE_NAME, ATTR_SERVICE_VERSION } from "@opentelemetry/semantic-conventions";
 import { skipRequest } from "./policy";
 import { RedactingExporter } from "./redact-exporter";
 
-/** Корневые запросы к статике, live-tail и health не трассируются; дочерние спаны следуют решению родителя. */
+/** Статика, live-tail и health не трассируются — даже если запрос пришёл с
+ *  sampled traceparent (иначе ParentBased решил бы за нас). Прочее — как родитель. */
 class SkipNoisySampler implements Sampler {
+  private readonly inner = new ParentBasedSampler({ root: new AlwaysOnSampler() });
   shouldSample(...args: [Context, string, string, SpanKind, Attributes, Link[]]): SamplingResult {
-    const attributes = args[4];
-    return { decision: skipRequest(attributes) ? SamplingDecision.NOT_RECORD : SamplingDecision.RECORD_AND_SAMPLED };
+    if (skipRequest(args[4])) return { decision: SamplingDecision.NOT_RECORD };
+    return this.inner.shouldSample(...args);
   }
   toString(): string {
     return "ArgusSkipNoisy";
@@ -28,7 +30,19 @@ const provider = new NodeTracerProvider({
     [ATTR_SERVICE_NAME]: process.env.OTEL_SERVICE_NAME || "argus-web",
     [ATTR_SERVICE_VERSION]: process.env.APP_VERSION || "dev",
   }),
-  sampler: new ParentBasedSampler({ root: new SkipNoisySampler() }),
+  sampler: new SkipNoisySampler(),
   spanProcessors: [new BatchSpanProcessor(new RedactingExporter(new OTLPTraceExporter()))],
 });
 provider.register();
+
+/** Остановка (SIGTERM/SIGINT): дослать накопленный батч, но не дольше FLUSH_MS.
+ *  Если кроме нас обработчиков нет — завершаемся сами, как сделал бы Node. */
+const FLUSH_MS = 3000;
+for (const sig of ["SIGTERM", "SIGINT"] as const) {
+  process.once(sig, () => {
+    const alone = process.listenerCount(sig) === 0;
+    void Promise.race([provider.shutdown(), new Promise((r) => setTimeout(r, FLUSH_MS).unref())])
+      .catch(() => undefined)
+      .finally(() => { if (alone) process.exit(sig === "SIGTERM" ? 143 : 130); });
+  });
+}

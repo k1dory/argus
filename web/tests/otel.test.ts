@@ -46,11 +46,11 @@ test("атрибуты: SQL, заголовки, личность — не ух�
     "http.url": "http://clickhouse:8123/",
     "url.full": "https://argus/actors/lookup",
     "http.target": "/search",
-    "exception.message": "[скрыто: в тексте ошибки похоже на секрет]",
     "http.method": "GET",
     "http.status_code": 200,
   });
-  assert.equal(redactAttributes({ "exception.message": "fetch failed" })["exception.message"], "fetch failed");
+  // Текст ошибки не уходит никакой (email, SQL, секреты); тип — остаётся.
+  assert.deepEqual(redactAttributes({ "exception.message": "fetch failed", "exception.stacktrace": "at x", "exception.type": "TypeError" }), { "exception.type": "TypeError" });
 });
 
 test("имя спана fetch без query", () => {
@@ -63,6 +63,8 @@ test("экспортёр отдаёт вырезанные копии, исхо�
     name: "fetch GET http://clickhouse:8123/?param_x=secret",
     attributes: { "http.url": "http://clickhouse:8123/?param_x=secret", "db.statement": "SELECT secret" },
     events: [{ name: "exception", attributes: { "exception.message": "password=hunter2" }, time: [0, 0] }],
+    status: { code: 2, message: "password=hunter2" },
+    links: [],
     spanContext: () => ({ traceId: "t", spanId: "s", traceFlags: 1 }),
   } as unknown as ReadableSpan;
   let got: ReadableSpan[] = [];
@@ -70,8 +72,9 @@ test("экспортёр отдаёт вырезанные копии, исхо�
   await new Promise<void>((resolve) => new RedactingExporter(inner).export([original], () => resolve()));
   assert.equal(got[0].name, "fetch GET http://clickhouse:8123/");
   assert.deepEqual(got[0].attributes, { "http.url": "http://clickhouse:8123/" });
-  assert.equal(got[0].events[0].attributes?.["exception.message"], "[скрыто: в тексте ошибки похоже на секрет]");
+  assert.equal(got[0].events[0].attributes?.["exception.message"], undefined, "текст ошибки не уходит");
   assert.equal(got[0].spanContext().traceId, "t", "остальное — от исходного спана");
+  assert.deepEqual(got[0].status, { code: 2 }, "текст ошибки из status тоже прочь");
   assert.equal(original.attributes["db.statement"], "SELECT secret", "исходный не тронут");
 });
 
@@ -91,4 +94,30 @@ test("URL с параметрами в любом атрибуте (next.span_na
   });
   assert.equal(out["next.span_name"], "fetch POST http://localhost:18123/");
   assert.deepEqual(out["tags"], ["see http://x/a", 5]);
+});
+
+test("пути без значений: статические сегменты остаются, прочее — :id", async () => {
+  const { maskPath, maskUrl } = await import("../src/lib/otel/policy");
+  assert.equal(maskPath("/actors/i.petrov?range=7d"), "/actors/:id");
+  assert.equal(maskPath("/actors/lookup"), "/actors/lookup");
+  assert.equal(maskPath("/incidents/INC-42"), "/incidents/:id");
+  assert.equal(maskPath("/api/v1/actors/i.petrov/report"), "/api/v1/actors/:id/report");
+  assert.equal(maskUrl("https://u:p@argus:8443/actors/i.petrov?x=1"), "https://argus:8443/actors/:id");
+});
+
+test("все статические каталоги app/ известны маскировщику путей", async () => {
+  const { STATIC_SEGMENTS } = await import("../src/lib/otel/policy");
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const missing: string[] = [];
+  const walk = (dir: string) => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (!e.isDirectory()) continue;
+      const name = e.name;
+      if (!name.startsWith("[") && !name.startsWith("(") && !name.startsWith("_") && !STATIC_SEGMENTS.has(name)) missing.push(name);
+      walk(path.join(dir, name));
+    }
+  };
+  walk(path.join(__dirname, "../src/app"));
+  assert.deepEqual([...new Set(missing)].sort(), [], "добавьте сегменты в STATIC_SEGMENTS, иначе путь замаскируется до :id");
 });
