@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { createContext, useState, useTransition } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -23,6 +23,13 @@ function keysOf(f: RangeField): [string, string] {
  * на сервере (lib/shared/filters): форма только собирает строку запроса.
  * time — точный интервал from/to (UTC); пресеты — RangePicker рядом.
  */
+/**
+ * Идёт переход после «Применить»: поля из extra читают это и блокируются сами.
+ * Одного disabled у fieldset мало — Radix Select открывается по pointerdown,
+ * который disabled fieldset не подавляет, а список живёт в портале вне формы.
+ */
+export const RangeFiltersPending = createContext(false);
+
 type RangeFiltersProps = {
   time?: boolean;
   timeLabel?: string;
@@ -107,7 +114,9 @@ function RangeFiltersForm({ time = false, timeLabel = "Точный интерв
       {extra && (
         // На время перехода доп. поля заблокированы: после ответа форма
         // пересоздаётся по ключу нового URL, и введённое за это время пропало бы.
-        <fieldset disabled={pending} className="contents">{extra}</fieldset>
+        <fieldset disabled={pending} className="contents">
+          <RangeFiltersPending.Provider value={pending}>{extra}</RangeFiltersPending.Provider>
+        </fieldset>
       )}
       {time && <DateRange id={`${idPrefix}-time`} legend={timeLabel} from={values.from} to={values.to} onFrom={(v) => set("from", v)} onTo={(v) => set("to", v)} />}
       {fields.map((f) => {
