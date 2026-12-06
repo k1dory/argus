@@ -154,6 +154,7 @@ test("инциденты: сканы снаружи свёрнуты по под
   assert.match(folded, /раскрыть/);
   assert.doesNotMatch(folded, /INC-41/, "свёрнутая группа не показывает инциденты");
   assert.equal((listed[0] as { groupScans?: boolean }).groupScans, true, "очередь без сканов, пока они свёрнуты");
+  assert.equal((listed[0] as { sort?: string }).sort, "priority", "очередь консоли — срочное наверху (API остаётся «новые сверху»)");
 
   const open = await pageText(await incidents.default(props({}, { queue: "open", subnet: "203.0.113.0/24" })));
   assert.match(open, /Подсеть 203\.0\.113\.0\/24 · 2 открытых инцидента/);

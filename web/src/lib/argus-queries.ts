@@ -62,7 +62,10 @@ const LATEST = `SELECT * FROM incidents_current`;
 
 export type IncidentFilter = {
   status?: string; level?: string; q?: string; page?: number; pageSize?: number; queue?: "open" | "mine" | "unassigned" | "overdue"; user?: string; groupScans?: boolean;
-  /** Порядок списка: priority (по умолчанию) — срочное наверху; time — только по времени создания. */
+  /**
+   * Порядок списка: time (по умолчанию — API, MCP и выгрузки обещают «новые сверху»)
+   * или priority — срочное наверху (очередь консоли передаёт явно).
+   */
   sort?: "priority" | "time";
   /** Диапазоны (lib/shared/page-filters): окно по first_ts, уровень не ниже/не выше, число событий. */
   ranges?: Partial<IncidentRanges>;
@@ -143,7 +146,7 @@ export async function incidentsList(
     params.scan_rules = scanRulesParam();
   }
   const where = having.length ? "WHERE " + having.join(" AND ") : "";
-  const order = filter.sort === "time" ? "" : `${PRIORITY_ORDER}, `;
+  const order = filter.sort === "priority" ? `${PRIORITY_ORDER}, ` : "";
   // taken — для отметки просрочки в строке тем же критерием, что OVERDUE_SQL.
   const listSQL = `SELECT *, toUInt8(${TAKEN_SQL}) AS taken FROM incidents_current ${where} ORDER BY ${order}created_at DESC, incident_id DESC LIMIT {limit:UInt32} OFFSET {offset:UInt32}`;
   const [initialRows, cnt] = await Promise.all([

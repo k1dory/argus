@@ -34,3 +34,40 @@ test("PR129: overdue tile and queue include an untouched critical incident",
       ids: list.rows.map((r) => r.incident_id),
     }, { total: 1, overdue: 1, ids: [id] });
   });
+
+test("PR129: incidents API retains newest-first ordering",
+  { skip: liveSkip }, async () => {
+    await applyAllMigrations();
+    const run = "pr129-api-order-" + randomUUID();
+    const base = randomInt(100_000_000, 900_000_000);
+    const older = "INC-" + base;
+    const newer = "INC-" + (base + 1);
+    await ch().chCommand(`
+      INSERT INTO incidents
+        (incident_id, created_at, updated_at, rule_id, rule_title,
+         level, status, first_ts, last_ts)
+      VALUES
+        ({older:String}, now() - 3600, now(), 'a41c-lateral-002',
+         {run:String}, 'critical', 'escalated', now() - 3600, now() - 3600),
+        ({newer:String}, now(), now(), 'a41c-lateral-002',
+         {run:String}, 'low', 'new', now(), now())`,
+      { older, newer, run });
+
+    const previousToken = process.env.ARGUS_API_TOKEN;
+    const token = "pr129-" + randomUUID();
+    process.env.ARGUS_API_TOKEN = token;
+    try {
+      const { GET } = require("../src/app/api/incidents/route") as
+        typeof import("../src/app/api/incidents/route");
+      const response = await GET(new Request(
+        "http://argus.test/api/incidents?q=" + encodeURIComponent(run),
+        { headers: { authorization: "Bearer " + token } },
+      ));
+      assert.equal(response.status, 200);
+      const body = await response.json() as { rows: { incident_id: string }[] };
+      assert.deepEqual(body.rows.map((r) => r.incident_id), [newer, older]);
+    } finally {
+      if (previousToken === undefined) delete process.env.ARGUS_API_TOKEN;
+      else process.env.ARGUS_API_TOKEN = previousToken;
+    }
+  });

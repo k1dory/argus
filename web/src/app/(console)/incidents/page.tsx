@@ -76,7 +76,7 @@ export default async function IncidentsPage({ searchParams }: PageProps<"/incide
 
   const r = await safeQuery(async () => {
     const [list, stats] = await Promise.all([
-      incidentsList({ status, level, q, page, queue, user: session.user, groupScans: !scansList, ranges }),
+      incidentsList({ status, level, q, page, queue, user: session.user, groupScans: !scansList, ranges, sort: "priority" }),
       incidentQueueStats(session.user),
     ]);
     return { list, stats };

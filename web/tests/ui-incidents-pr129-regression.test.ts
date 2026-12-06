@@ -156,3 +156,25 @@ test("PR129: an earlier take does not mean the new owner accepted a transfer", (
     "the new owner has not taken the incident yet");
   assert.match(view.text, /в срок/, "the first-response SLA must remain satisfied");
 });
+
+test("PR129: truncated history must not replace the first-response SLA", async () => {
+  mocks.queries.incidentGet = async () => ({
+    ...incident, level: "critical", status: "observing", owner: "reviewer",
+  });
+  // Revision 1: Anna took at 10:05, before the 10:15 deadline.
+  // Revision 2: assignment to reviewer. Both are outside the latest 200.
+  mocks.queries.incidentFirstResponse = async () => "2026-10-29 10:05:00";
+  mocks.queries.incidentStateHistory = async () =>
+    Array.from({ length: 200 }, (_, i) => ({
+      event_id: "state-" + (i + 3),
+      revision: i + 3,
+      changed_at: new Date(Date.parse("2026-10-29T10:20:00Z") + i * 1000).toISOString(),
+      actor: "reviewer", owner: "reviewer", reason: "",
+      kind: i === 0 ? "take" : "status",
+      status: i % 2 === 0 ? "in_progress" : "observing",
+    }));
+
+  const text = stripTags(html(await renderCard(), "/incidents/INC-7"));
+  assert.match(text, /— в срок/);
+  assert.doesNotMatch(text, /реакция позже срока/);
+});

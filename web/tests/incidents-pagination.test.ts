@@ -15,7 +15,7 @@ test("incident pagination recovers after the last page disappears", async (t) =>
     offsets.push(offset);
     return new Response(offset === 0 ? '{"incident_id":"INC-12","event_count":"3","pii":"0"}\n' : "");
   });
-  const result = await incidentsList({ page: 9, q: "ПРОВЕРКА" });
+  const result = await incidentsList({ page: 9, q: "ПРОВЕРКА", sort: "priority" });
   assert.equal(result.page, 1);
   assert.equal(result.total, 12);
   assert.equal(result.rows[0].incident_id, "INC-12");
@@ -34,7 +34,7 @@ test("empty incident results reset pagination without another list request", asy
   assert.equal(calls, 2);
 });
 
-test("sort=time — только по времени создания, без приоритета", async (t) => {
+test("по умолчанию (API, MCP) и sort=time — только по времени создания, без приоритета", async (t) => {
   t.mock.method(globalThis, "fetch", async (_url: URL, options: RequestInit) => {
     const sql = String(options.body);
     if (sql.includes("SELECT count() AS c")) return new Response('{"c":"1"}\n');
@@ -42,4 +42,5 @@ test("sort=time — только по времени создания, без п
     return new Response('{"incident_id":"INC-1","event_count":"1","pii":"0"}\n');
   });
   assert.equal((await incidentsList({ sort: "time" })).rows.length, 1);
+  assert.equal((await incidentsList()).rows.length, 1);
 });

@@ -100,8 +100,10 @@ export default async function IncidentPage({ params }: PageProps<"/incidents/[id
   const activeIps = new Set(activeBlocks.map((b) => b.ip));
   const similar = inc.similar.map(parseSimilarLine).filter((s): s is NonNullable<typeof s> => s !== null);
   const now = new Date();
-  // Взятие в работу и есть первая реакция: время — по первому take в истории, иначе — по журналу реакции.
-  const takenAt = [...changes].filter((c) => c.kind === "take").sort((a, b) => a.revision - b.revision)[0]?.changed_at ?? firstResponse;
+  // Взятие в работу и есть первая реакция. Источник — incidentFirstResponse (min по
+  // всей истории); история карточки — лишь последние 200 переходов, и take в ней
+  // может быть повторным. Она — запасной вариант, только если запрос не удался.
+  const takenAt = fr.ok ? firstResponse : [...changes].filter((c) => c.kind === "take").sort((a, b) => a.revision - b.revision)[0]?.changed_at ?? null;
   const reaction = !hr.ok && !fr.ok ? null : reactionView(inc, takenAt, now, (d) => `${formatWhen(d, now)} UTC`);
   const action = nextAction(inc, session.user, canEdit);
   // Журнал вокруг инцидента: время цепочки с запасом в 5 минут и ключ группировки.
