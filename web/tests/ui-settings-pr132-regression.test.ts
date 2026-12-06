@@ -114,3 +114,26 @@ test("PR132: a failed Wazuh restart must not look completed in audit", async (t)
   assert.notEqual(view.label, "перезапустил агента Wazuh");
   assert.equal(auditActionLabel(entry.action, "").failed, false);
 });
+
+test("PR132: reset to config must confirm a possible IDS to IPS transition", (t) => {
+  const React = require("react") as typeof import("react");
+  const { RespondModeForm } = require("../src/components/console/respond-mode-form") as typeof import("../src/components/console/respond-mode-form");
+  t.mock.method(React, "useActionState",
+    (_action: unknown, state: unknown) => [state, () => undefined, false]);
+  t.mock.method(React, "useState",
+    (value: unknown) => [value, () => undefined]);
+  t.mock.method(React, "useRef", (current: unknown) => ({ current }));
+
+  // The engine may have respond.mode=ips while the console override is ids.
+  // The UI does not receive the config mode, so reset cannot assume it is safe.
+  const form = RespondModeForm({
+    current: "ids", from: "console", requested: "ids",
+  });
+  let prevented = false;
+  form.props.onSubmit({
+    nativeEvent: { submitter: { name: "reset", value: "1" } },
+    preventDefault: () => { prevented = true; },
+  });
+  assert.equal(prevented, true,
+    "reset must wait for confirmation before it can restore IPS");
+});

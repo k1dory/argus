@@ -41,9 +41,12 @@ export function RespondModeForm({
 }) {
   const [state, action, pending] = useActionState(setRespondModeAction, { error: null } as FormState);
   const [selected, setSelected] = useState<RespondMode>((requested || current) as RespondMode);
-  const [confirmOpen, setConfirmOpen] = useState(false);
+  // Что подтверждается: переход в IPS или возврат к конфигу (режим конфига консоли
+  // не известен — там может стоять IPS, и автоблокировка включится на следующем цикле).
+  const [confirmKind, setConfirmKind] = useState<"ips" | "reset" | null>(null);
   const confirmed = useRef(false);
   const formRef = useRef<HTMLFormElement>(null);
+  const resetRef = useRef<HTMLButtonElement>(null);
   const waiting = requested !== undefined && requested !== null && requested !== current && (requested !== "" || from === "console");
   const locked = disabled || pending;
 
@@ -54,9 +57,9 @@ export function RespondModeForm({
       e.preventDefault();
       return;
     }
-    if (!isReset && selected === "ips" && current !== "ips" && !confirmed.current) {
+    if (!confirmed.current && (isReset || (selected === "ips" && current !== "ips"))) {
       e.preventDefault();
-      setConfirmOpen(true);
+      setConfirmKind(isReset ? "reset" : "ips");
       return;
     }
     confirmed.current = false;
@@ -98,7 +101,7 @@ export function RespondModeForm({
       <div className="flex flex-wrap items-center gap-3">
         <Button type="submit" disabled={locked}>{pending ? "Сохранение…" : "Применить"}</Button>
         {from === "console" && (
-          <Button type="submit" name="reset" value="1" variant="secondary" disabled={locked}>Вернуть режим из конфига</Button>
+          <Button ref={resetRef} type="submit" name="reset" value="1" variant="secondary" disabled={locked}>Вернуть режим из конфига</Button>
         )}
       </div>
       {disabled && disabledReason && (
@@ -111,25 +114,29 @@ export function RespondModeForm({
       {state.error && <p role="alert" className="text-sm text-destructive">{state.error}</p>}
       {state.ok && <p role="status" className="text-sm text-[var(--status-ok)]">Сохранено — движок подхватит режим на следующем цикле</p>}
 
-      <AlertDialog open={confirmOpen} onOpenChange={setConfirmOpen}>
+      <AlertDialog open={confirmKind !== null} onOpenChange={(open) => { if (!open) setConfirmKind(null); }}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Включить автоблокировку (IPS)?</AlertDialogTitle>
+            <AlertDialogTitle>{confirmKind === "reset" ? "Вернуть режим из конфига?" : "Включить автоблокировку (IPS)?"}</AlertDialogTitle>
             <AlertDialogDescription>
-              Движок начнёт сам блокировать адреса на NGFW и агентах по правилам с блоком реагирования — без участия оператора.
-              Адреса из списка «Никогда не блокируются» и частные сети не затрагиваются.
+              {confirmKind === "reset"
+                ? "Движок перейдёт на режим из файла конфигурации на следующем цикле. Если там задан IPS, автоблокировка включится: адреса начнут блокироваться на NGFW и агентах без участия оператора."
+                : "Движок начнёт сам блокировать адреса на NGFW и агентах по правилам с блоком реагирования — без участия оператора. Адреса из списка «Никогда не блокируются» и частные сети не затрагиваются."}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Отмена</AlertDialogCancel>
             <AlertDialogAction
               onClick={() => {
+                const kind = confirmKind;
                 confirmed.current = true;
-                setConfirmOpen(false);
-                formRef.current?.requestSubmit();
+                setConfirmKind(null);
+                // Сброс отправляется той же кнопкой, чтобы в форме остался reset=1.
+                if (kind === "reset" && resetRef.current) formRef.current?.requestSubmit(resetRef.current);
+                else formRef.current?.requestSubmit();
               }}
             >
-              Включить IPS
+              {confirmKind === "reset" ? "Вернуть из конфига" : "Включить IPS"}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
