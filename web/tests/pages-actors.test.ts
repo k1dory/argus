@@ -482,3 +482,19 @@ test("PR130: усечённая трасса не доказывает отсу�
   assert.match(tile, /—|неизвест|непол|выборк|не менее|≥/,
     "ограничение выборки должно быть видно на самой плитке");
 });
+
+test("PR130: последняя активность сохраняется при сбое агрегатов", async () => {
+  await auth.createSession("analyst1", "analyst");
+  routes.unshift({
+    when: (sql) => sql.includes("AS first_ok_ts")
+      || sql.includes("GROUP BY source, source_class"),
+    rows: () => [],
+    fail: true,
+  });
+  const text = await pr130VisiblePassport();
+  assert.match(text, /Не удалось загрузить: источники/);
+  assert.match(text, /Последние события · 7/);
+  assert.doesNotMatch(text,
+    /Последняя активность\s+—\s+в периоде нет событий/);
+  assert.match(text, /Последняя активность\s+10-29 09:30\b/);
+});

@@ -207,12 +207,15 @@ function ReportBody({ r, range, trace, traceError, feed, base, aliasesBlock }: {
   // Последнее событие всего периода (включая сеть), а не только последняя строка ленты:
   // иначе вход в 09:30 перекрывал бы трафик в 10:30. Адрес — если последней была строка ленты.
   const lastAct = feedItems.find((i) => i.kind !== "incident");
-  const lastSrc = r.sources.reduce<{ at: number; source: string } | null>((m, s) => { const t = tsMs(s.last_ts); return t !== null && (m === null || t > m.at) ? { at: t, source: s.source } : m; }, null);
+  // Источники и таймлайн — независимые запросы: если агрегат по источникам упал, время берётся из таймлайна.
+  const lastSrc = [...r.sources.map((s) => ({ ts: s.last_ts, source: s.source })), ...r.timeline.map((e) => ({ ts: e.ts, source: e.source }))]
+    .reduce<{ at: number; source: string } | null>((m, s) => { const t = tsMs(s.ts); return t !== null && (m === null || t > m.at) ? { at: t, source: s.source } : m; }, null);
   const lastNet = trace?.sessions.reduce<number | null>((m, s) => (m === null || s.last > m ? s.last : m), null) ?? null;
   const lastTs = Math.max(lastAct?.at ?? -Infinity, lastSrc?.at ?? -Infinity, lastNet ?? -Infinity);
   const hasLast = Number.isFinite(lastTs);
   const lastFrom = lastAct && lastAct.at >= lastTs ? lastAct.from?.replace(/^(после входа )?с /, "") : undefined;
-  const lastSub = !hasLast ? "в периоде нет событий"
+  // «Нет событий» утверждаем, только если всё загрузилось; иначе — «неизвестно».
+  const lastSub = !hasLast ? (trace && r.missing.length === 0 ? "в периоде нет событий" : "неизвестно: часть данных не загрузилась")
     : lastFrom ? <>с <span className="font-mono">{lastFrom}</span></>
     : lastAct && lastAct.at >= lastTs ? "адрес неизвестен"
     : lastSrc && lastSrc.at >= lastTs ? <>источник <span className="font-mono">{lastSrc.source}</span></>
