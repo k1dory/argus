@@ -33,21 +33,58 @@ export function skipRequest(attrs: Record<string, unknown>): boolean {
 
 /* ===== Пути ===== */
 
-/** Статические сегменты маршрутов консоли (app/**): всё прочее в пути — значение
- *  (person_id, ID инцидента, имя группы) и заменяется на «:id». Проверяется тестом
- *  по дереву app/, чтобы новый маршрут не утёк значениями. */
-export const STATIC_SEGMENTS = new Set([
-  "actors", "lookup", "by-alias", "incidents", "events", "search", "dashboards", "edit", "sources", "rules", "agreement",
-  "settings", "wazuh", "agents", "alerts", "manage", "groups", "mitre", "policies", "vulnerabilities", "login",
-  "api", "v1", "auth", "oidc", "callback", "triage", "verdicts", "context", "schema", "sessions", "version", "tail",
-  "labels", "identities", "log", "report", "workflow", "analyze", "status", "comment", "export", "stats",
-  "aliases", "markdown",
-]);
+/** Маршруты консоли (app/**: page.tsx и route.ts, без групп «(…)»). Тест сверяет
+ *  список с деревом app/ — новый маршрут без записи здесь не пройдёт CI. */
+export const ROUTES = [
+  "/", "/actors", "/actors/[id]", "/actors/by-alias", "/actors/lookup",
+  "/api/auth/oidc/callback", "/api/auth/oidc/login", "/api/events/tail",
+  "/api/incidents", "/api/incidents/[id]", "/api/incidents/[id]/markdown", "/api/incidents/agreement", "/api/incidents/labels",
+  "/api/search", "/api/sources", "/api/triage/context", "/api/triage/schema", "/api/triage/sessions", "/api/triage/verdicts",
+  "/api/v1/actors", "/api/v1/actors/[id]", "/api/v1/actors/[id]/report", "/api/v1/identities", "/api/v1/identities/[person]/aliases",
+  "/api/v1/log", "/api/version",
+  "/dashboards", "/dashboards/[id]", "/dashboards/[id]/edit", "/events", "/incidents", "/incidents/[id]", "/login",
+  "/rules", "/rules/agreement", "/search", "/settings", "/sources",
+  "/wazuh/agents", "/wazuh/alerts", "/wazuh/manage", "/wazuh/manage/groups", "/wazuh/manage/groups/[group]",
+  "/wazuh/manage/rules", "/wazuh/manage/rules/[file]", "/wazuh/mitre", "/wazuh/policies", "/wazuh/vulnerabilities",
+] as const;
+const ROUTE_SET = new Set<string>(ROUTES);
+const ROUTE_PARTS = ROUTES.map((r) => r.split("/"));
+const isParam = (seg: string) => seg.startsWith("[") && seg.endsWith("]");
 
-/** Путь без значений: «/actors/i.petrov» → «/actors/:id». Query и fragment — прочь. */
+/** Шаблон маршрута для пути: сначала полное совпадение статических сегментов,
+ *  иначе — шаблон с параметрами на месте несовпавших («/actors/settings» → «/actors/[id]»). */
+export function matchRoute(path: string): string | null {
+  const segs = stripQuery(path).split("/");
+  let best: string | null = null;
+  let bestStatic = -1;
+  for (const parts of ROUTE_PARTS) {
+    if (parts.length !== segs.length) continue;
+    let ok = true;
+    let statics = 0;
+    for (let i = 0; i < parts.length && ok; i++) {
+      if (isParam(parts[i])) continue;
+      if (parts[i] === segs[i]) statics++;
+      else ok = false;
+    }
+    if (ok && statics > bestStatic) { best = parts.join("/"); bestStatic = statics; }
+  }
+  return best;
+}
+
+/** Путь без значений: известный маршрут — его шаблон; неизвестный путь — только
+ *  первый сегмент, если он сам маршрут консоли, остальное «:id». Query — прочь. */
 export function maskPath(path: string): string {
   const p = stripQuery(path);
-  return p.split("/").map((seg, i) => (i === 0 || seg === "" || STATIC_SEGMENTS.has(seg.toLowerCase()) ? seg : ":id")).join("/");
+  if (!p.startsWith("/")) return p === "" ? "" : ":id";
+  const route = matchRoute(p);
+  if (route) return route;
+  const segs = p.split("/");
+  return segs.map((seg, i) => (i === 0 || seg === "" ? seg : i === 1 && ROUTE_SET.has("/" + seg) ? seg : ":id")).join("/");
+}
+
+/** Значение — заведомый шаблон маршрута консоли (а не путь, похожий на него). */
+export function isRouteTemplate(v: string): boolean {
+  return ROUTE_SET.has(v);
 }
 
 /** Шаблон маршрута Next («/actors/[id]») — если он есть в спане, путь заменяется на него. */
@@ -77,14 +114,10 @@ export function stripQuery(v: string): string {
 /** Любые URL внутри текста — без query: Next кладёт полный адрес запроса и в
  *  свои атрибуты (next.span_name), поэтому чистятся все строковые значения. */
 function scrubUrls(v: string): string {
-  return v.replace(/[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi, (u) => maskUrl(u));
+  // До пробела целиком: апостроф и кавычки допустимы в пути и не должны обрывать очистку.
+  return v.replace(/[a-z][a-z0-9+.-]*:\/\/\S+/gi, (u) => maskUrl(u));
 }
 
-/** Шаблон маршрута Next: есть «[сегмент]» или все сегменты статические. */
-export function isRouteTemplate(v: string): boolean {
-  if (!v.startsWith("/")) return false;
-  return stripQuery(v).split("/").every((seg) => seg === "" || /^\[{1,2}\.{0,3}[\w-]+\]{1,2}$/.test(seg) || STATIC_SEGMENTS.has(seg.toLowerCase()));
-}
 
 export function redactAttributes<T extends Record<string, unknown>>(attrs: T): T {
   const out: Record<string, unknown> = {};
@@ -114,5 +147,5 @@ export function maskUrl(v: string): string {
 /** Имя спана: URL — без query и значений в пути; «GET /actors/i.petrov» → «GET /actors/:id»
  *  (шаблоны вида «/actors/[id]» не трогаются). */
 export function redactSpanName(name: string): string {
-  return scrubUrls(name).replace(/(^|\s)(\/[^\s]*)/g, (m, pre: string, path: string) => pre + (isRouteTemplate(path) ? path : maskPath(path)));
+  return scrubUrls(name).replace(/(^|\s)(\/\S*)/g, (m, pre: string, path: string) => pre + (isRouteTemplate(path) ? path : maskPath(path)));
 }

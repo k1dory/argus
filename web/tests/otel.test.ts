@@ -96,28 +96,33 @@ test("URL с параметрами в любом атрибуте (next.span_na
   assert.deepEqual(out["tags"], ["see http://x/:id", 5], "значение в пути тоже маскируется");
 });
 
-test("пути без значений: статические сегменты остаются, прочее — :id", async () => {
+test("пути без значений: известный маршрут — его шаблон, прочее — :id", async () => {
   const { maskPath, maskUrl } = await import("../src/lib/otel/policy");
-  assert.equal(maskPath("/actors/i.petrov?range=7d"), "/actors/:id");
+  assert.equal(maskPath("/actors/i.petrov?range=7d"), "/actors/[id]");
   assert.equal(maskPath("/actors/lookup"), "/actors/lookup");
-  assert.equal(maskPath("/incidents/INC-42"), "/incidents/:id");
-  assert.equal(maskPath("/api/v1/actors/i.petrov/report"), "/api/v1/actors/:id/report");
-  assert.equal(maskUrl("https://u:p@argus:8443/actors/i.petrov?x=1"), "https://argus:8443/actors/:id");
+  assert.equal(maskPath("/actors/settings"), "/actors/[id]", "слово-маршрут в позиции значения — значение");
+  assert.equal(maskPath("/incidents/INC-42"), "/incidents/[id]");
+  assert.equal(maskPath("/api/v1/actors/i.petrov/report"), "/api/v1/actors/[id]/report");
+  assert.equal(maskPath("/unknown/x/y"), "/:id/:id/:id");
+  assert.equal(maskPath("/incidents/a/b/c"), "/incidents/:id/:id/:id");
+  assert.equal(maskUrl("https://u:p@argus:8443/actors/i.petrov?x=1"), "https://argus:8443/actors/[id]");
+  assert.equal(maskUrl("http://gateway/team's/?param_user=PERSON"), "http://gateway/:id/");
 });
 
-test("все статические каталоги app/ известны маскировщику путей", async () => {
-  const { STATIC_SEGMENTS } = await import("../src/lib/otel/policy");
+test("список маршрутов совпадает с деревом app/ (page.tsx и route.ts)", async () => {
+  const { ROUTES } = await import("../src/lib/otel/policy");
   const fs = await import("node:fs");
   const path = await import("node:path");
-  const missing: string[] = [];
-  const walk = (dir: string) => {
+  const root = path.join(__dirname, "../src/app");
+  const found = new Set<string>();
+  const walk = (dir: string, rel: string[]) => {
     for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-      if (!e.isDirectory()) continue;
-      const name = e.name;
-      if (!name.startsWith("[") && !name.startsWith("(") && !name.startsWith("_") && !STATIC_SEGMENTS.has(name)) missing.push(name);
-      walk(path.join(dir, name));
+      if (e.isDirectory()) {
+        if (e.name.startsWith("_")) continue;
+        walk(path.join(dir, e.name), e.name.startsWith("(") ? rel : [...rel, e.name]);
+      } else if (e.name === "page.tsx" || e.name === "route.ts") found.add("/" + rel.join("/"));
     }
   };
-  walk(path.join(__dirname, "../src/app"));
-  assert.deepEqual([...new Set(missing)].sort(), [], "добавьте сегменты в STATIC_SEGMENTS, иначе путь замаскируется до :id");
+  walk(root, []);
+  assert.deepEqual([...found].sort(), [...ROUTES].sort(), "обновите ROUTES в lib/otel/policy.ts");
 });

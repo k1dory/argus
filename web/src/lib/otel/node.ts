@@ -43,17 +43,26 @@ provider.register();
 const FLUSH_MS = 3000;
 const realExit = process.exit.bind(process);
 let exiting = false;
+/** Код выхода по правилам Node: число или числовая строка, иначе process.exitCode, иначе 0. */
+function exitCodeOf(code: unknown): number {
+  if (typeof code === "number" && Number.isInteger(code)) return code;
+  if (typeof code === "string" && /^-?\d+$/.test(code.trim())) return Number(code);
+  const ec = process.exitCode;
+  if (typeof ec === "number") return ec;
+  if (typeof ec === "string" && /^-?\d+$/.test(ec.trim())) return Number(ec);
+  return 0;
+}
+/** shutdown (а не forceFlush): ждёт и отправки, уже ушедшие в транспорт. */
 function flushThenExit(code: number): void {
   if (exiting) return;
   exiting = true;
-  void Promise.race([provider.forceFlush(), new Promise((r) => setTimeout(r, FLUSH_MS))])
+  void Promise.race([provider.shutdown(), new Promise((r) => setTimeout(r, FLUSH_MS))])
     .catch(() => undefined)
     .finally(() => realExit(code));
 }
 for (const sig of ["SIGTERM", "SIGINT"] as const) {
   process.once(sig, () => {
-    const fallback = sig === "SIGTERM" ? 143 : 130;
-    process.exit = ((code?: number | string | null) => flushThenExit(typeof code === "number" ? code : fallback)) as typeof process.exit;
-    if (process.listenerCount(sig) === 0) flushThenExit(fallback);
+    process.exit = ((code?: number | string | null) => flushThenExit(exitCodeOf(code))) as typeof process.exit;
+    if (process.listenerCount(sig) === 0) flushThenExit(sig === "SIGTERM" ? 143 : 130);
   });
 }

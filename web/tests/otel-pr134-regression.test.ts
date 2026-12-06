@@ -266,3 +266,125 @@ for (const drainMs of [0, 200]) {
     assert.match(result.stdout, /EXPORTED:active-canary/, result.stderr);
   });
 }
+
+test("PR134 R3: apostrophes in fetch paths cannot expose query data", async () => {
+  const fetcher = createPatchedFetcher(async () => new Response(null, { status: 204 }), {
+    workAsyncStorage: new AsyncLocalStorage<WorkStore>(),
+    workUnitAsyncStorage: new AsyncLocalStorage<WorkUnitStore>(),
+  });
+  const url = new URL("http://clickhouse.invalid/team's/");
+  url.searchParams.set("param_user", "PERSON_CANARY");
+  await fetcher(url, { method: "POST" });
+  await provider.forceFlush();
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].attributes["http.url"], "http://clickhouse.invalid/:id/");
+  assert.doesNotMatch(exportedText(), /PERSON_CANARY/);
+});
+
+for (const path of ["/actors/[PERSON_CANARY]", "/actors/settings"]) {
+  test("PR134 R3: raw pathname is not a trusted route template: " + path, async () => {
+    const previous = process.env.NEXT_OTEL_VERBOSE;
+    try {
+      process.env.NEXT_OTEL_VERBOSE = "1";
+      getTracer().trace(BaseServerSpan.renderToResponse, {
+        spanName: "rendering page",
+        attributes: { "next.route": path },
+      }, () => {});
+    } finally {
+      if (previous === undefined) delete process.env.NEXT_OTEL_VERBOSE;
+      else process.env.NEXT_OTEL_VERBOSE = previous;
+    }
+    await provider.forceFlush();
+    assert.equal(sent.length, 1);
+    assert.doesNotMatch(exportedText(), /PERSON_CANARY|\/actors\/settings/);
+  });
+}
+
+function shutdownChild(child: string, extraEnv: Record<string, string> = {}) {
+  const result = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", child], {
+    cwd: new URL("../", import.meta.url),
+    env: {
+      NODE_ENV: "production", NEXT_RUNTIME: "nodejs", TSX_DISABLE_CACHE: "1",
+      NEXT_TELEMETRY_DISABLED: "1",
+      OTEL_EXPORTER_OTLP_ENDPOINT: "http://collector.invalid:4318",
+      OTEL_BSP_SCHEDULE_DELAY: "60000",
+      ...extraEnv,
+    },
+    encoding: "utf8", timeout: 5000,
+  });
+  assert.ifError(result.error);
+  return result;
+}
+
+test("PR134 R3: Next shutdown waits for a batch already being exported", () => {
+  const child = [
+    'import { createRequire } from "node:module";',
+    'import { EventEmitter } from "node:events";',
+    'import { writeSync } from "node:fs";',
+    'import http from "node:http";',
+    'import { trace } from "@opentelemetry/api";',
+    'import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-proto";',
+    'const nativeExit = process.exit.bind(process);',
+    'const require = createRequire(import.meta.url);',
+    'const server = new EventEmitter();',
+    'server.address = () => ({ address: "127.0.0.1", port: 3000 });',
+    'server.listen = () => { queueMicrotask(() => server.emit("listening")); return server; };',
+    'server.close = (done) => { queueMicrotask(done); return server; };',
+    'http.createServer = () => server;',
+    'const routerPath = require.resolve("next/dist/server/lib/router-server");',
+    'require.cache[routerPath] = {',
+    '  id: routerPath, filename: routerPath, loaded: true,',
+    '  exports: { initialize: async () => ({',
+    '    distDir: ".next", requestHandler: async () => {}, upgradeHandler: async () => {},',
+    '    server: { close: async () => {} },',
+    '  }) },',
+    '};',
+    'const pending = new Set();',
+    'OTLPTraceExporter.prototype.export = function (spans, done) {',
+    '  let finish;',
+    '  const task = new Promise((resolve) => { finish = resolve; });',
+    '  pending.add(task);',
+    '  writeSync(1, "EXPORT_STARTED\\n");',
+    '  setTimeout(() => {',
+    '    for (const span of spans) writeSync(1, "EXPORTED:" + span.name + "\\n");',
+    '    pending.delete(task); finish(); done({ code: 0 });',
+    '  }, 200);',
+    '};',
+    // Model the real OTLP exporter: shutdown/forceFlush await pending transport.
+    'OTLPTraceExporter.prototype.forceFlush = function () {',
+    '  return Promise.all([...pending]).then(() => undefined);',
+    '};',
+    'OTLPTraceExporter.prototype.shutdown = function () { return this.forceFlush(); };',
+    'const { startServer } = require("next/dist/server/lib/start-server");',
+    'await startServer({ dir: process.cwd(), port: 3000, hostname: "127.0.0.1", isDev: false });',
+    'const { register } = await import("./src/instrumentation.ts");',
+    'await register();',
+    'trace.getTracer("review").startSpan("in-flight-canary").end();',
+    'setTimeout(() => nativeExit(99), 4000);',
+    'process.kill(process.pid, "SIGTERM");',
+  ].join("\n");
+  const result = shutdownChild(child, { OTEL_BSP_MAX_EXPORT_BATCH_SIZE: "1" });
+  assert.equal(result.status, 143, result.stderr);
+  assert.match(result.stdout, /EXPORT_STARTED/, result.stderr);
+  assert.match(result.stdout, /EXPORTED:in-flight-canary/, result.stderr);
+});
+
+for (const [label, statement, expected] of [
+  ["default", "process.exit();", 0],
+  ["exitCode", "process.exitCode = 7; process.exit();", 7],
+  ["string", 'process.exit("0");', 0],
+  ["number", "process.exit(7);", 7],
+] as const) {
+  test("PR134 R3: signal hook preserves process.exit status: " + label, () => {
+    const child = [
+      'const nativeExit = process.exit.bind(process);',
+      'const { register } = await import("./src/instrumentation.ts");',
+      'await register();',
+      'process.on("SIGTERM", () => setImmediate(() => { ' + statement + ' }));',
+      'setTimeout(() => nativeExit(99), 4000);',
+      'process.kill(process.pid, "SIGTERM");',
+    ].join("\n");
+    const result = shutdownChild(child);
+    assert.equal(result.status, expected, result.stderr);
+  });
+}
