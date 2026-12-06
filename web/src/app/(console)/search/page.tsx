@@ -23,6 +23,7 @@ import { parseTimeFilter, rangeLabel } from "@/lib/shared/filters";
 import { parseSearchLevel } from "@/lib/shared/page-filters";
 import { fillBars, windowBounds } from "@/lib/shared/journal";
 import { SEVERITY, SEVERITY_MAX } from "@/lib/shared/severity";
+import { barWindow } from "@/lib/shared/histogram";
 import type { RangeKey } from "@/lib/shared/ranges";
 
 export const dynamic = "force-dynamic";
@@ -298,7 +299,7 @@ async function SeriesBlock({
       height={96}
       noun={index === "alerts" ? "алертов" : "записей"}
       ariaLabel={index === "alerts" ? "Алерты по времени" : "Записи по времени"}
-      hrefFor={(b) => href({ from: b.from, to: b.to, range: undefined, page: undefined })}
+      hrefFor={(b) => href({ ...barWindow(b, startMs, endMs), range: undefined, page: undefined })}
     />
   );
   return (

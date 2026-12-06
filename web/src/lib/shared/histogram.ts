@@ -2,6 +2,7 @@
 // больших чисел, деления оси X по календарю (сутки, 3 часа…) и длительность
 // столбика человеческими словами. Чистые функции — общие для журнала и поиска.
 import { fmtNum } from "./time";
+import { toDtParam } from "./filters";
 
 const MANTISSAS = [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 7.5, 8, 10];
 
@@ -52,4 +53,17 @@ export function timeTicks(startMs: number, endMs: number, maxTicks = 8): AxisTic
     out.push({ ms, pos: (ms - startMs) / span, label });
   }
   return out;
+}
+
+/**
+ * Интервал ссылки столбика, обрезанный по окну выдачи: крайние столбики
+ * выровнены по сетке toStartOfInterval и выходят за выбранные границы
+ * (окно 10:01–11:37, столбик 10:00–10:02). Без обрезки клик вернул бы
+ * события, которых нет ни в выдаче, ни в счётчике столбика. Секунды
+ * сохраняются, если граница окна не на целой минуте.
+ */
+export function barWindow(b: { startMs: number; endMs: number }, startMs: number, endMs: number): { from: string; to: string } {
+  const a = Math.max(b.startMs, startMs);
+  const z = Math.min(b.endMs, endMs);
+  return { from: toDtParam(a, a % 60_000 !== 0), to: toDtParam(z, z % 60_000 !== 0) };
 }

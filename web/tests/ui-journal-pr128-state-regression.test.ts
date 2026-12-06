@@ -187,3 +187,70 @@ test("PR128: позднее событие в live-tail не создаёт од
   assert.equal(new Set(groups.map((g) => g.key)).size, groups.length,
     "вчера / сегодня / вчера — разные соседние группы, key не должен совпадать");
 });
+
+for (const path of ["search", "events"] as const) {
+  test("PR128: сброс применённого интервала очищает форму /" + path, async (t) => {
+    mockData(t);
+    const render = renderer(t);
+    const pageFn = path === "search" ? SearchPage : JournalPage;
+    const formType = path === "search" ? SearchForm : JournalFilterBar;
+    const dates = (tree: Element) =>
+      nodes(tree).filter((n) => n.props.type === "datetime-local");
+    const draft = ["2026-11-27T09:00", "2026-11-27T11:00"];
+    let url = new URL("http://test.invalid/" + path + "?index=events");
+    let page = await load(pageFn, url);
+    let element = find(page, (n) => n.type === formType);
+    let form = render(element, url);
+
+    dates(form).forEach((input, i) =>
+      call(input, "onChange", { target: { value: draft[i] } }));
+    form = render(element, url);
+    call(form, "onSubmit", { preventDefault() {} });
+    url = pushed();
+    assert.equal(url.searchParams.get("from"), draft[0]);
+    assert.equal(url.searchParams.get("to"), draft[1]);
+
+    page = await load(pageFn, url);
+    form = render(find(page, (n) => n.type === formType), url);
+    assert.deepEqual(dates(form).map((n) => n.props.value), draft);
+    const reset = find(page, (n) =>
+      n.props.children === "сбросить интервал" ||
+      String(n.props["aria-label"] ?? "").startsWith("Убрать фильтр: интервал UTC"));
+    url = new URL(String(reset.props.href), url);
+    assert.equal(url.searchParams.has("from"), false);
+    assert.equal(url.searchParams.has("to"), false);
+
+    page = await load(pageFn, url);
+    element = find(page, (n) => n.type === formType);
+    form = render(element, url);
+    assert.deepEqual(dates(form).map((n) => n.props.value), ["", ""]);
+    call(form, "onSubmit", { preventDefault() {} });
+    assert.equal(pushed().searchParams.has("from"), false);
+    assert.equal(pushed().searchParams.has("to"), false);
+  });
+}
+
+test("PR128: ссылки крайних столбиков не расширяют интервал поиска", async (t) => {
+  mockData(t);
+  const url = new URL("http://test.invalid/search?index=events&from=2026-11-27T10:01&to=2026-11-27T11:37");
+  const page = await load(SearchPage, url);
+  const expand = (element: Element) =>
+    (element.type as (props: Element["props"]) => unknown)(element.props);
+  const results = find(page, (n) => n.props.plan !== undefined && Array.isArray(n.props.rows));
+  const series = find(expand(results), (n) =>
+    n.props.seriesP !== undefined && n.props.bucketMinutes !== undefined);
+  const chart = find(await expand(series), (n) => Array.isArray(n.props.bars));
+  const markup = html(chart, url.pathname, url.search.slice(1));
+  const links = [...markup.matchAll(/<a\b[^>]*href="([^"]+)"/g)]
+    .map((match) => new URL(match[1].replace(/&amp;/g, "&"), url));
+  assert.ok(links.length > 1);
+  const ms = (u: URL, key: string) => {
+    const value = u.searchParams.get(key);
+    assert.ok(value);
+    return Date.parse(value + "Z");
+  };
+  assert.ok(ms(links[0], "from") >= ms(url, "from"),
+    "первый столбик не должен возвращать события до выбранного начала");
+  assert.ok(ms(links.at(-1)!, "to") <= ms(url, "to"),
+    "последний столбик не должен возвращать события после выбранного конца");
+});

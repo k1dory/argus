@@ -17,6 +17,7 @@ import { JOURNAL_MAX_PAGE, journalSearch } from "@/lib/journal";
 import { activeChips, fillBars, journalHref, journalQuery, parseJournalParams, windowBounds } from "@/lib/shared/journal";
 import { RANGES } from "@/lib/shared/ranges";
 import { SEVERITY, SEVERITY_MAX } from "@/lib/shared/severity";
+import { barWindow } from "@/lib/shared/histogram";
 import { fmtNum } from "@/lib/shared/time";
 
 export const dynamic = "force-dynamic";
@@ -35,6 +36,7 @@ export default async function JournalPage({ searchParams }: PageProps<"/events">
   const exportName = `argus-journal-${new Date().toISOString().slice(0, 10)}`;
 
   // Счётчики вкладок — по их целевым фильтрам (lib/journal, tabs), а не по текущей выдаче.
+  const win = windowBounds(f);
   const tabs = r.ok ? r.data.tabs : { all: 0, important: 0 };
   const tabCurrent = f.sevMax === undefined && f.sev === SEVERITY.events.high ? "important" : f.sev === undefined && f.sevMax === undefined ? "all" : "";
   const capLimit = r.ok ? r.data.pageSize * JOURNAL_MAX_PAGE : 0;
@@ -85,11 +87,11 @@ export default async function JournalPage({ searchParams }: PageProps<"/events">
                 <Empty className="py-10 text-center">Нет событий {period}{chips.length ? ` по фильтрам: ${chips.map((c) => `${c.label} ${c.value}`).join(", ")}` : ""}.</Empty>
               ) : (
                 <TimeHistogram
-                  bars={fillBars(r.data.series, r.data.bucketMinutes, windowBounds(f).startMs, windowBounds(f).endMs)}
+                  bars={fillBars(r.data.series, r.data.bucketMinutes, win.startMs, win.endMs)}
                   bucketMinutes={r.data.bucketMinutes}
                   scale={SEVERITY.events}
                   scaleMax={SEVERITY_MAX.events}
-                  hrefFor={(b) => journalHref(f, { from: b.from, to: b.to })}
+                  hrefFor={(b) => journalHref(f, barWindow(b, win.startMs, win.endMs))}
                 />
               )}
             </div>
