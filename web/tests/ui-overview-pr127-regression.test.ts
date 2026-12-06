@@ -35,7 +35,7 @@ test("PR127: source feed distinguishes WAF allow from deny", async (t) => {
 });
 
 test("PR127: omitted sources cannot all be counted as rhythm-silent", async (t) => {
-  // 2001 daily sources, last event two hours ago: all are within the 3-day threshold.
+  // 2000 checked daily sources are healthy; the omitted source has unknown status.
   // sourcesHealthReport truncates no-hour candidates before computing alive.
   const rows = Array.from({ length: 2000 }, (_, i) => ({
     source: "daily." + i, source_class: "cicd", alive: 1,
@@ -49,4 +49,29 @@ test("PR127: omitted sources cannot all be counted as rhythm-silent", async (t) 
   const overviewText = await pageText(await overview.default(props()));
   assert.doesNotMatch(sourceText, /Молчат\s*(?:→\s*)?1 из 2\s?001/);
   assert.doesNotMatch(overviewText, /Молчат 1 из 2\s?001/);
+  assert.doesNotMatch(sourceText, /Молчащих источников нет — все шлют события/,
+    "an unchecked source must not produce an unconditional all-clear");
+});
+
+test("PR127: future event timestamps are not delivery delays", async (t) => {
+  t.mock.method(mocks.queries, "sourcesHealthReport", async () => ({ sources: [], omitted: 0 }));
+  const event = {
+    received_at: "2026-11-27 10:00:00", source: "linux.auth",
+    action: "login", outcome: "success", severity: 3,
+    actor_name: "fixture", object: "", node: "host",
+    src_ip: "203.0.113.5", dst_ip: "", dst_port: 0, pii: 0,
+  };
+  let ts = "2026-11-27 09:55:00";
+  t.mock.method(mocks.queries, "eventsRecent", async () => [{ ...event, ts }]);
+  const selected = {
+    source: event.source, from: "2026-11-27T09:00", to: "2026-11-27T11:00",
+  };
+  const delayed = await pageText(await sources.default(props(selected)));
+  assert.match(delayed, /пришло с задержкой 5 мин/);
+
+  // +5 minutes survives the collector's default +10 minute correction threshold.
+  ts = "2026-11-27 10:05:00";
+  const ahead = await pageText(await sources.default(props(selected)));
+  assert.doesNotMatch(ahead, /пришло с задержкой/);
+  assert.match(ahead, /10:05/, "the source timestamp must remain visible");
 });

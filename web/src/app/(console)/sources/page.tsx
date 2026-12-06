@@ -15,7 +15,7 @@ import { requirePageSession } from "@/lib/auth";
 import { safeQuery } from "@/lib/clickhouse";
 import { eventsRecent, sourcesHealthReport, STALE_SOURCES_LIMIT, type EventRow, type SourceHealth } from "@/lib/argus-queries";
 import { describeThreshold, RHYTHM_WINDOW_DAYS } from "@/lib/shared/source-health";
-import { flowText, outcomeText, parseSourceStatus, sourceStatusPhrase, splitByStatus, type SourceStatusKey } from "@/lib/shared/source-status";
+import { flowText, outcomeText, parseSourceStatus, timeSkew, sourceStatusPhrase, splitByStatus, type SourceStatusKey } from "@/lib/shared/source-status";
 import { countOf, SOURCES_FORMS } from "@/lib/shared/plural";
 import { fmtNum, formatTs } from "@/lib/shared/time";
 import { groupFeedByDay } from "@/lib/shared/feed";
@@ -112,7 +112,7 @@ function SourcesBody({
         <StatTile
           label="Молчат"
           value={`${fmtNum(silentTotal)} из ${fmtNum(total)}`}
-          tone={total === 0 ? "warn" : silentTotal > 0 ? "err" : "ok"}
+          tone={total === 0 ? "warn" : silentTotal > 0 ? "err" : omitted > 0 ? "warn" : "ok"}
           href={patchHref("/sources", sp, { status: "silent" })}
           sub={total === 0 ? "источников ещё нет" : omitted > 0 ? `ещё ${fmtNum(omitted)} давно без событий не проверены` : silentTotal > 0 ? "дольше своего обычного ритма" : "все в своём ритме"}
         />
@@ -177,7 +177,12 @@ function SourcesBody({
         ) : shown === 0 ? (
           <Empty>
             {status !== "all" && !healthText && !sourceClass
-              ? status === "silent" ? "Молчащих источников нет — все шлют события в своём ритме." : "Работающих источников нет."
+              ? status === "silent"
+                // Источники за пределом выдачи не проверены по ритму — «все в ритме» утверждать нельзя.
+                ? omitted > 0
+                  ? `Среди проверенных источников молчащих нет. Ещё ${countOf(omitted, SOURCES_FORMS)} давно без событий не проверены по ритму — их статус неизвестен.`
+                  : "Молчащих источников нет — все шлют события в своём ритме."
+                : "Работающих источников нет."
               : `Нет источников по фильтрам${healthText ? `: ${healthText}` : ""}${sourceClass ? `${healthText ? "," : ":"} класс ${sourceClass}` : ""} — ослабьте условия.`}
           </Empty>
         ) : (
@@ -310,7 +315,7 @@ function SourceFeed({ source, events, ranges, sp, now }: { source: string; event
                 const hot = tone === "err" || tone === "warn";
                 const outcome = outcomeText(e.outcome);
                 const target = e.object || (e.dst_ip ? `${e.dst_ip}:${e.dst_port}` : e.src_ip);
-                const lag = Math.abs((Date.parse(e.received_at.replace(" ", "T") + "Z") - Date.parse(e.ts.replace(" ", "T") + "Z")) / 60000);
+                const skew = timeSkew(e.ts, e.received_at);
                 return (
                   <FeedRow
                     key={`${e.ts}|${e.action}|${e.actor_name}|${i}`}
@@ -327,7 +332,13 @@ function SourceFeed({ source, events, ranges, sp, now }: { source: string; event
                       e.actor_name ? <Copyable value={e.actor_name} href={searchHref.actor(e.actor_name)} label="Субъект" className="[&_a]:text-[var(--fg-2)] [&_a:hover]:text-[var(--ring)]" /> : null,
                       target ? <span className="font-mono">{target}</span> : null,
                       e.node ? <Copyable value={e.node} href={searchHref.node(e.node)} label="Узел" className="[&_a]:text-muted-foreground [&_a:hover]:text-[var(--ring)]" /> : null,
-                      Number.isFinite(lag) && lag > 1 ? <span className="text-[var(--status-warn)]">событие {formatTs(e.ts, "time")}, пришло с задержкой {fmtNum(Math.round(lag))} мин</span> : null,
+                      skew ? (
+                        <span className="text-[var(--status-warn)]">
+                          {skew.kind === "delay"
+                            ? <>событие {formatTs(e.ts, "time")}, пришло с задержкой {fmtNum(skew.minutes)} мин</>
+                            : <>время источника {formatTs(e.ts, "time")} — впереди приёма на {fmtNum(skew.minutes)} мин, часы источника спешат</>}
+                        </span>
+                      ) : null,
                     ]}
                     time={formatTs(e.received_at, "time")}
                     timeTitle={formatTs(e.received_at)}

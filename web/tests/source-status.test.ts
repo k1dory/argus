@@ -1,7 +1,7 @@
 // Страница «Источники» и «Обзор»: группы «Молчат / Работают», фраза статуса, склонение.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { flowText, outcomeText, parseSourceStatus, sourceStatusPhrase, splitByStatus } from "../src/lib/shared/source-status";
+import { flowText, outcomeText, parseSourceStatus, timeSkew, sourceStatusPhrase, splitByStatus } from "../src/lib/shared/source-status";
 import { countOf, plural, SOURCES_FORMS } from "../src/lib/shared/plural";
 
 const row = (alive: number, silent_for_sec: number, rhythm_sec: number | null = 30) => ({ alive, silent_for_sec, rhythm_sec, eps_60s: 0, events_1h: 0 });
@@ -40,4 +40,11 @@ test("исход события: allow и deny различаются, незн�
   assert.equal(outcomeText("quarantine"), "quarantine");
   assert.equal(outcomeText(""), "");
   assert.equal(outcomeText(undefined), "");
+});
+
+test("расхождение времени: задержка доставки и спешащие часы источника различаются", () => {
+  assert.deepEqual(timeSkew("2026-11-27 09:55:00", "2026-11-27 10:00:00"), { kind: "delay", minutes: 5 });
+  assert.deepEqual(timeSkew("2026-11-27 10:05:00", "2026-11-27 10:00:00"), { kind: "ahead", minutes: 5 });
+  assert.equal(timeSkew("2026-11-27 10:00:30", "2026-11-27 10:00:00"), null, "до минуты — не показываем");
+  assert.equal(timeSkew("bad", "2026-11-27 10:00:00"), null);
 });

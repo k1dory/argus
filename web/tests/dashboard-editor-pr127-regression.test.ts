@@ -29,6 +29,8 @@ let again = false;
 let pending = false;
 let reply: { error: string | null; ok?: boolean } = { error: null };
 let sent = "";
+let previewSearch = new URLSearchParams();
+let previewRequest: FormData | null = null;
 const navigations: (string | number)[] = [];
 const router = { push: (href: string) => navigations.push(href) };
 
@@ -64,11 +66,14 @@ inject("react", {
 });
 inject("next/navigation", {
   useRouter: () => router,
-  useSearchParams: () => new URLSearchParams(),
+  useSearchParams: () => previewSearch,
 });
 inject("../src/lib/dashboard-actions", {
   saveDashboardAction() {},
-  previewPanelAction() {},
+  async previewPanelAction(_prev: unknown, fd: FormData) {
+    previewRequest = fd;
+    return { data: null, error: null };
+  },
 });
 inject("sonner", { toast: Object.assign(() => {}, { success() {}, error() {} }) });
 const { DashboardEditor } = require("../src/components/console/dashboard-editor") as typeof import("../src/components/console/dashboard-editor");
@@ -293,4 +298,35 @@ test("PR127: Back in a clean editor leaves at once; dirty → clean → dirty is
   render();
   history.go(-1);
   assert.equal(location.href, list);
+});
+
+test("PR127: SQL preview retains the exact dashboard interval", async (t) => {
+  slots.length = 0;
+  committed.clear();
+  effects = new Map();
+  cursor = 0;
+  pending = false;
+  reply = { error: null };
+  previewRequest = null;
+  const from = "2026-11-27T08:00";
+  const to = "2026-11-27T12:00";
+  previewSearch = new URLSearchParams({ from, to });
+  t.after(() => { previewSearch = new URLSearchParams(); });
+
+  // Build the editor and invoke its preview control using the existing hook mock.
+  // No effects are committed, so this test does not need window/document.
+  tree = DashboardEditor({ initial });
+  const found = nodes(tree).find((e) =>
+    typeof e.type === "function" && e.type.name === "PreviewButton");
+  assert.ok(found);
+  const preview: Element = found;
+  const component = preview.type as (p: typeof preview.props) => React.ReactNode;
+  const button = nodes(component(preview.props)).find((e) => e.props.onClick);
+  assert.ok(button?.props.onClick);
+  await button.props.onClick();
+
+  const request = previewRequest as FormData | null;
+  assert.ok(request);
+  assert.equal(request.get("from"), from, "preview must use the board's start");
+  assert.equal(request.get("to"), to, "preview must use the board's end");
 });

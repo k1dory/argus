@@ -156,7 +156,7 @@ async function SiemOverview({ range }: { range: RangeKey }) {
         <StatTile
           label="Молчат источники"
           value={`${fmtNum(silentTotal)} / ${fmtNum(sourcesTotal)}`}
-          tone={sourcesTotal === 0 ? "warn" : silentTotal > 0 ? "err" : "ok"}
+          tone={sourcesTotal === 0 ? "warn" : silentTotal > 0 ? "err" : unchecked > 0 ? "warn" : "ok"}
           href="/sources?status=silent"
           sub={sourcesTotal === 0 ? "источников ещё нет" : unchecked > 0 ? `ещё ${fmtNum(unchecked)} давно без событий не проверены` : silentTotal > 0 ? "дольше своего обычного ритма" : "все шлют события в своём ритме"}
         />

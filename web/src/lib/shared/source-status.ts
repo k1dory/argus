@@ -55,3 +55,17 @@ export function outcomeText(outcome: string | null | undefined): string {
   if (!v) return "";
   return OUTCOME_TEXT[v.toLowerCase()] ?? v;
 }
+
+/**
+ * Расхождение времени события (ts) и приёма (received_at), UTC «YYYY-MM-DD HH:MM:SS».
+ * delay — пришло позже, чем случилось (доставка задержалась); ahead — часы источника
+ * спешат (событие «из будущего»; коллектор правит только больше порога, по умолчанию
+ * 10 мин). Расхождение до минуты не показываем. Знак важен: модуль разницы выдавал
+ * спешащие часы за задержку доставки.
+ */
+export function timeSkew(ts: string, receivedAt: string): { kind: "delay" | "ahead"; minutes: number } | null {
+  const parse = (v: string) => Date.parse(v.replace(" ", "T") + (/[zZ]|[+-]\d\d:?\d\d$/.test(v) ? "" : "Z"));
+  const diff = (parse(receivedAt) - parse(ts)) / 60_000;
+  if (!Number.isFinite(diff) || Math.abs(diff) <= 1) return null;
+  return { kind: diff > 0 ? "delay" : "ahead", minutes: Math.round(Math.abs(diff)) };
+}

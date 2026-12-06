@@ -6,7 +6,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { ArrowDown, ArrowUp, Play, Plus, Save, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { previewPanelAction, saveDashboardAction, type PreviewState, type SaveState } from "@/lib/dashboard-actions";
-import { REFRESH_OPTIONS, removeAt, restoreAt } from "@/lib/shared/dashboard-view";
+import { intervalLabel, REFRESH_OPTIONS, removeAt, restoreAt } from "@/lib/shared/dashboard-view";
 import { useUnsavedGuard } from "@/components/console/unsaved-guard";
 import { parseDashboardJson, SPEC_LIMITS, type DashboardSpec, type Panel, type PanelType } from "@/lib/shared/dashboard-spec";
 import { parseRange, RANGES } from "@/lib/shared/ranges";
@@ -34,6 +34,10 @@ const MACROS = [
 function PreviewButton({ sql }: { sql: string }) {
   const params = useSearchParams();
   const range = parseRange(params.get("range") ?? undefined);
+  // Точный интервал доски (from/to) — главнее пресета, как в запросах панелей.
+  const from = params.get("from") ?? "";
+  const to = params.get("to") ?? "";
+  const interval = intervalLabel({ from: from || undefined, to: to || undefined });
   const [state, setState] = useState<PreviewState>({ data: null, error: null });
   const [pending, start] = useTransition();
   const run = () =>
@@ -41,13 +45,15 @@ function PreviewButton({ sql }: { sql: string }) {
       const fd = new FormData();
       fd.set("sql", sql);
       fd.set("range", range);
+      if (from) fd.set("from", from);
+      if (to) fd.set("to", to);
       setState(await previewPanelAction(state, fd));
     });
   return (
     <div className="space-y-2">
       <Button type="button" variant="secondary" size="sm" disabled={pending} aria-busy={pending} onClick={run}>
         {pending ? <span className="ascii-spin" aria-hidden /> : <Play strokeWidth={1.5} />}
-        {pending ? "Выполняю…" : `Проверить запрос (${RANGES[range].label})`}
+        {pending ? "Выполняю…" : `Проверить запрос (${interval ?? RANGES[range].label})`}
       </Button>
       {state.error && <pre role="alert" className="max-h-40 overflow-auto whitespace-pre-wrap font-mono text-xs text-destructive">{state.error}</pre>}
       {state.data && !state.error && (
