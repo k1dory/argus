@@ -18,7 +18,7 @@ import (
 // SQL, ни токена в спанах.
 func TestWorkflowRequestJoinsConsoleTrace(t *testing.T) {
 	exp := tracetest.NewInMemoryExporter()
-	telemetry.Install(sdktrace.NewTracerProvider(sdktrace.WithSyncer(exp), sdktrace.WithSampler(telemetry.Sampler(1, []byte("k")))))
+	telemetry.Install(sdktrace.NewTracerProvider(sdktrace.WithSyncer(exp), sdktrace.WithSampler(telemetry.Sampler(1, 1, []byte("k")))))
 	t.Cleanup(func() { telemetry.Install(nil) })
 
 	e, _ := labelContractEngine(t, "in_progress", nil)

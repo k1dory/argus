@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
@@ -143,7 +144,21 @@ func TestToolSpanParentIsCurrentHTTPRequest(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	spans := exp.GetSpans()
+	// SDK отдаёт результат по SSE до выхода из обработчика: серверный спан POST
+	// завершается чуть позже ответа — ждём оба.
+	var spans tracetest.SpanStubs
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		spans = exp.GetSpans()
+		posts := 0
+		for _, s := range spans {
+			if s.Name == "POST" {
+				posts++
+			}
+		}
+		if posts >= 3 { // initialize + два вызова
+			break
+		}
+	}
 	byID := map[string]tracetest.SpanStub{}
 	for _, s := range spans {
 		byID[s.SpanContext.SpanID().String()] = s

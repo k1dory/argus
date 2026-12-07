@@ -263,6 +263,7 @@ services:
       OTEL_SERVICE_NAME: ${ARGUS_COLLECTOR_OTEL_SERVICE_NAME:-argus-collector}
       # Доля новых трасс (0..1, пусто — 1) и общий ключ решения для трасс с traceparent.
       OTEL_TRACES_SAMPLER_ARG: ${OTEL_TRACES_SAMPLER_ARG:-}
+      ARGUS_OTEL_REMOTE_SAMPLER_ARG: ${ARGUS_OTEL_REMOTE_SAMPLER_ARG:-}   # доля трасс от консоли (traceparent), пусто — 1
       ARGUS_OTEL_SAMPLING_KEY: ${ARGUS_OTEL_SAMPLING_KEY:-}
       APP_VERSION: ${APP_VERSION:-dev}   # service.version спанов
       CLICKHOUSE_USER: argus_collector
@@ -362,6 +363,7 @@ services:
       OTEL_SERVICE_NAME: ${ARGUS_ENGINE_OTEL_SERVICE_NAME:-argus-engine}
       # Доля новых трасс (0..1, пусто — 1) и общий ключ решения для трасс с traceparent.
       OTEL_TRACES_SAMPLER_ARG: ${OTEL_TRACES_SAMPLER_ARG:-}
+      ARGUS_OTEL_REMOTE_SAMPLER_ARG: ${ARGUS_OTEL_REMOTE_SAMPLER_ARG:-}   # доля трасс от консоли (traceparent), пусто — 1
       ARGUS_OTEL_SAMPLING_KEY: ${ARGUS_OTEL_SAMPLING_KEY:-}
       APP_VERSION: ${APP_VERSION:-dev}   # service.version спанов
       # Active-response Wazuh как исполнитель реагирования (те же креды, что у policyd)
@@ -608,6 +610,7 @@ services:
       OTEL_SERVICE_NAME: ${ARGUS_MCP_OTEL_SERVICE_NAME:-argus-mcp}
       # Доля новых трасс (0..1, пусто — 1) и общий ключ решения для трасс с traceparent.
       OTEL_TRACES_SAMPLER_ARG: ${OTEL_TRACES_SAMPLER_ARG:-}
+      ARGUS_OTEL_REMOTE_SAMPLER_ARG: ${ARGUS_OTEL_REMOTE_SAMPLER_ARG:-}   # доля трасс от консоли (traceparent), пусто — 1
       ARGUS_OTEL_SAMPLING_KEY: ${ARGUS_OTEL_SAMPLING_KEY:-}
       ARGUS_URL: http://web:3000
       ARGUS_API_TOKEN: ${ARGUS_API_TOKEN:-}

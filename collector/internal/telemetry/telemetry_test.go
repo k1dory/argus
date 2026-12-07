@@ -24,7 +24,7 @@ func record(t *testing.T) *tracetest.InMemoryExporter {
 	t.Helper()
 	exp := tracetest.NewInMemoryExporter()
 	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exp), sdktrace.WithRawSpanLimits(Limits()),
-		sdktrace.WithSampler(Sampler(1, []byte("k"))))
+		sdktrace.WithSampler(Sampler(1, 1, []byte("k"))))
 	Install(tp)
 	t.Cleanup(func() { Install(nil) })
 	return exp
@@ -211,7 +211,7 @@ func TestSamplerRemoteParentKeyed(t *testing.T) {
 		sc := trace.NewSpanContext(trace.SpanContextConfig{TraceID: tid, SpanID: trace.SpanID{1}, TraceFlags: flags, Remote: true})
 		return sdktrace.SamplingParameters{ParentContext: trace.ContextWithRemoteSpanContext(context.Background(), sc), TraceID: tid}
 	}
-	s := Sampler(0.25, key)
+	s := Sampler(0.25, 0.25, key)
 	kept, sampledKept := 0, 0
 	for i := 0; i < 4000; i++ {
 		var tid trace.TraceID
@@ -237,13 +237,13 @@ func TestSamplerRemoteParentKeyed(t *testing.T) {
 	}
 	var tid trace.TraceID
 	tid[3] = 7
-	if Sampler(0, key).ShouldSample(params(tid, true)).Decision != sdktrace.Drop {
+	if Sampler(0, 0, key).ShouldSample(params(tid, true)).Decision != sdktrace.Drop {
 		t.Error("ratio 0 оставил удалённую трассу с sampled=1")
 	}
-	if Sampler(1, key).ShouldSample(params(tid, false)).Decision != sdktrace.RecordAndSample {
+	if Sampler(1, 1, key).ShouldSample(params(tid, false)).Decision != sdktrace.RecordAndSample {
 		t.Error("ratio 1 отбросил трассу")
 	}
-	other := Sampler(0.25, []byte("другой ключ"))
+	other := Sampler(0.25, 0.25, []byte("другой ключ"))
 	diff := 0
 	for i := 0; i < 256; i++ {
 		var id trace.TraceID
@@ -444,7 +444,7 @@ func TestRemoteTraceStateDropped(t *testing.T) {
 // traceparent с sampled=0; третьей стороне — ничего.
 func TestTransportPropagatesUnsampled(t *testing.T) {
 	exp := tracetest.NewInMemoryExporter()
-	Install(sdktrace.NewTracerProvider(sdktrace.WithSyncer(exp), sdktrace.WithSampler(Sampler(0, []byte("k")))))
+	Install(sdktrace.NewTracerProvider(sdktrace.WithSyncer(exp), sdktrace.WithSampler(Sampler(0, 0, []byte("k")))))
 	t.Cleanup(func() { Install(nil) })
 	var got []string
 	base := roundTripFunc(func(r *http.Request) (*http.Response, error) {
@@ -508,5 +508,24 @@ func TestServer413ClosesConnection(t *testing.T) {
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader("0123456789")))
 	if rec.Code != http.StatusRequestEntityTooLarge || rec.Header().Get("Connection") != "close" {
 		t.Fatalf("код %d, Connection %q", rec.Code, rec.Header().Get("Connection"))
+	}
+}
+
+// По умолчанию трассы своих сервисов (консоль → движок) сохраняются целиком,
+// даже при доле новых трасс 0; доля для них — отдельной переменной.
+func TestRemoteRatioDefault(t *testing.T) {
+	if RemoteRatio(func(string) string { return "" }) != 1 {
+		t.Error("по умолчанию — 1")
+	}
+	if RemoteRatio(func(string) string { return "0.5" }) != 0.5 || RemoteRatio(func(string) string { return "7" }) != 1 {
+		t.Error("разбор ARGUS_OTEL_REMOTE_SAMPLER_ARG")
+	}
+	sc := trace.NewSpanContext(trace.SpanContextConfig{TraceID: trace.TraceID{9}, SpanID: trace.SpanID{1}, TraceFlags: trace.FlagsSampled, Remote: true})
+	p := sdktrace.SamplingParameters{ParentContext: trace.ContextWithRemoteSpanContext(context.Background(), sc), TraceID: sc.TraceID()}
+	if Sampler(0, 1, []byte("k")).ShouldSample(p).Decision != sdktrace.RecordAndSample {
+		t.Error("трасса консоли отброшена долей новых трасс")
+	}
+	if Sampler(1, 1, []byte("k")).ShouldSample(sdktrace.SamplingParameters{ParentContext: context.Background(), TraceID: trace.TraceID{1}}).Decision != sdktrace.RecordAndSample {
+		t.Error("новая трасса при ratio 1")
 	}
 }

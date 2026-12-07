@@ -89,11 +89,11 @@ func Setup(ctx context.Context, service, version string) (shutdown func(context.
 	if err != nil && !errors.Is(err, resource.ErrPartialResource) {
 		return shutdown, fmt.Errorf("трассировка: ресурс: %s", Redact(err.Error()))
 	}
-	ratio := SamplerRatio(os.Getenv)
+	ratio, remote := SamplerRatio(os.Getenv), RemoteRatio(os.Getenv)
 	tp := sdktrace.NewTracerProvider(
 		sdktrace.WithBatcher(exp),
 		sdktrace.WithResource(res),
-		sdktrace.WithSampler(Sampler(ratio, []byte(os.Getenv("ARGUS_OTEL_SAMPLING_KEY")))),
+		sdktrace.WithSampler(Sampler(ratio, remote, []byte(os.Getenv("ARGUS_OTEL_SAMPLING_KEY")))),
 		sdktrace.WithRawSpanLimits(Limits()),
 	)
 	// Отказ экспорта (коллектор лежит, батч отвергнут) SDK сообщает через
@@ -101,7 +101,7 @@ func Setup(ctx context.Context, service, version string) (shutdown func(context.
 	// ошибка: ERROR в журнал сервиса, без адреса и заголовков.
 	otel.SetErrorHandler(otel.ErrorHandlerFunc(ExportError))
 	Install(tp)
-	slog.Info("трассировка включена", "service", serviceName(service), "collector", CollectorHost(firstEnv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "OTEL_EXPORTER_OTLP_ENDPOINT")), "ratio", ratio)
+	slog.Info("трассировка включена", "service", serviceName(service), "collector", CollectorHost(firstEnv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "OTEL_EXPORTER_OTLP_ENDPOINT")), "ratio", ratio, "remote_ratio", remote)
 	return tp.Shutdown, nil
 }
 
@@ -186,22 +186,40 @@ func SamplerRatio(getenv func(string) string) float64 {
 	return r
 }
 
+// RemoteRatio — доля трасс, пришедших от своих сервисов с traceparent
+// (консоль → движок): ARGUS_OTEL_REMOTE_SAMPLER_ARG, 0..1, по умолчанию 1.
+// Консоль сэмплирует все свои трассы (AlwaysOn), и доля новых трасс
+// (OTEL_TRACES_SAMPLER_ARG) к ним не применяется — иначе трасса оператора
+// чаще всего оставалась бы без работы движка.
+func RemoteRatio(getenv func(string) string) float64 {
+	arg := strings.TrimSpace(getenv("ARGUS_OTEL_REMOTE_SAMPLER_ARG"))
+	if arg == "" {
+		return 1
+	}
+	r, err := strconv.ParseFloat(arg, 64)
+	if err != nil || r < 0 || r > 1 {
+		slog.Warn("трассировка: ARGUS_OTEL_REMOTE_SAMPLER_ARG — ожидается число 0..1, сэмплируются все трассы", "value", Redact(arg))
+		return 1
+	}
+	return r
+}
+
 // Sampler оставляет долю ratio трасс, начатых здесь, и следует решению
 // родителя из этого же процесса. Родитель из сети (traceparent вызывающего) не
 // решает: sampled=1 в каждом запросе заставил бы хранить каждую трассу. Не
 // решает и сам его trace id: TraceIDRatioBased сравнивает младшие биты id с
 // порогом, и вызывающий, подобрав id, проходил бы всегда. Удалённая трасса
-// сэмплируется по HMAC-SHA256(key, trace id): решение одинаково для всех
-// запросов одной трассы, а без ключа id под порог не подобрать. Пустой ключ —
-// случайный на процесс (сервисы с общим ARGUS_OTEL_SAMPLING_KEY решают одинаково).
-func Sampler(ratio float64, key []byte) sdktrace.Sampler {
+// сэмплируется с долей remote по HMAC-SHA256(key, trace id): решение одинаково
+// для всех запросов одной трассы, а без ключа id под порог не подобрать. Пустой
+// ключ — случайный на процесс (сервисы с общим ARGUS_OTEL_SAMPLING_KEY решают одинаково).
+func Sampler(ratio, remote float64, key []byte) sdktrace.Sampler {
 	if len(key) == 0 {
 		key = make([]byte, 32)
 		_, _ = rand.Read(key)
 	}
-	remote := keyedRatio{ratio: ratio, key: key}
+	r := keyedRatio{ratio: remote, key: key}
 	return sdktrace.ParentBased(sdktrace.TraceIDRatioBased(ratio),
-		sdktrace.WithRemoteParentSampled(remote), sdktrace.WithRemoteParentNotSampled(remote))
+		sdktrace.WithRemoteParentSampled(r), sdktrace.WithRemoteParentNotSampled(r))
 }
 
 type keyedRatio struct {
