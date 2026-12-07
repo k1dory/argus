@@ -108,7 +108,7 @@ func New(base, db, user, pass string) *ClickHouse {
 		http: &http.Client{Timeout: 30 * time.Second}}
 }
 
-func (c *ClickHouse) insert(ctx context.Context, table string, rows []any) error {
+func (c *ClickHouse) insert(ctx context.Context, table string, rows []any) (err error) {
 	if len(rows) == 0 {
 		return nil
 	}
@@ -135,17 +135,14 @@ func (c *ClickHouse) insert(ctx context.Context, table string, rows []any) error
 	// ни строк, ни текста исключения (он цитирует данные строки).
 	ctx, span := telemetry.StartDB(ctx, "INSERT INTO "+table)
 	status, code := 0, ""
-	var spanErr error
-	defer func() { telemetry.EndDB(span, status, code, spanErr) }()
+	defer func() { telemetry.EndDB(span, status, code, err) }() // любой возврат с ошибкой — ошибка спана
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/?"+q.Encode(), &body)
 	if err != nil {
-		spanErr = err
 		return err
 	}
 	req.SetBasicAuth(c.user, c.pass)
 	resp, err := c.http.Do(req)
 	if err != nil {
-		spanErr = err
 		return fmt.Errorf("clickhouse %s: %w", table, err)
 	}
 	defer resp.Body.Close()
@@ -155,7 +152,7 @@ func (c *ClickHouse) insert(ctx context.Context, table string, rows []any) error
 	// иначе теряло код и уходило в транспортные повторы вместо деления батча/отказа.
 	if hdr := resp.Header.Get("X-ClickHouse-Exception-Code"); resp.StatusCode != http.StatusOK || (hdr != "" && hdr != "0") || codeRe.Match(msg) {
 		perr := parseError(table, resp.StatusCode, hdr, string(msg[:min(len(msg), 4<<10)]))
-		spanErr, code = perr, strconv.Itoa(perr.Code) // в спан — только статус и код
+		code = strconv.Itoa(perr.Code) // в спан — только статус и код
 		return perr
 	}
 	if readErr != nil {

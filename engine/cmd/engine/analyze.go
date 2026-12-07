@@ -153,9 +153,10 @@ func (e *engine) analyze(ctx context.Context, inc *incidents.Incident, profile s
 	// Спан разбора: профиль и уровень; вызов модели — дочерний HTTP-спан без
 	// адреса, запись вердикта — спан ClickHouse. Текст ошибки модели (может
 	// цитировать инцидент) в спан не идёт — только факт ошибки.
-	ctx, span := telemetry.Span(ctx, "engine.analyze", attribute.String("argus.analyst.profile", profile), attribute.String("argus.incident.level", inc.Level))
+	ctx, span := telemetry.Span(ctx, "engine.analyze", attribute.String("argus.incident.level", inc.Level))
 	defer span.End()
 	res := e.an.Analyze(ctx, inc, profile, redact)
+	span.SetAttributes(attribute.String("argus.analyst.profile", res.Profile)) // профиль после маршрутизации (force, PII, умолчание)
 	v := store.Verdict{
 		Missing: res.Verdict.Missing, Actions: res.Verdict.Actions, ConfidenceKind: "self_reported",
 		IncidentID: inc.IncidentID, EvaluatedAt: model.FormatTS(time.Now())[:19],

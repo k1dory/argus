@@ -20,10 +20,12 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/signal"
 	"regexp"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/devitex-soft/argus/triage/filter"
@@ -550,11 +552,16 @@ func main() {
 		srv := &http.Server{Addr: *httpAddr, Handler: h, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 5 * time.Minute, IdleTimeout: 2 * time.Minute}
 		log.Printf("argus-mcp %s: Streamable HTTP на %s → %s (bearer обязателен, профиль по умолчанию %s, токенов triage: %d)", version, *httpAddr, base, ps.def.name, len(bearers)-1)
 		if err := serveUntilSignal(srv); err != nil {
+			flushTracing(stopTracing) // log.Fatal отложенные вызовы не выполняет
 			log.Fatal(err)
 		}
 		return
 	}
-	if err := server.Run(ctx, &mcp.StdioTransport{}); err != nil {
+	// stdio: SIGINT/SIGTERM завершают Run штатно — через main, с досылкой спанов.
+	sctx, stop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	if err := server.Run(sctx, &mcp.StdioTransport{}); err != nil && sctx.Err() == nil {
+		flushTracing(stopTracing)
 		log.Fatal(err)
 	}
 }

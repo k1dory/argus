@@ -466,3 +466,32 @@ func TestTransportPropagatesUnsampled(t *testing.T) {
 		t.Errorf("спанов %d", n)
 	}
 }
+
+// Обрыв тела после успешных заголовков — ошибка спана; спан закрывается с телом.
+func TestTransportBodyReadFailure(t *testing.T) {
+	exp := record(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "1000")
+		_, _ = w.Write([]byte("short"))
+	}))
+	defer srv.Close()
+	ctx, root := Span(context.Background(), "root")
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL, nil)
+	resp, err := (&http.Client{Transport: Transport(nil, false)}).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(exp.GetSpans()) != 0 {
+		t.Fatal("спан закрыт до чтения тела")
+	}
+	_, rerr := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	root.End()
+	if rerr == nil {
+		t.Fatal("ожидался обрыв тела")
+	}
+	spans := exp.GetSpans()
+	if len(spans) != 2 || spans[0].Name != "HTTP GET" || spans[0].Status.Code != codes.Error {
+		t.Fatalf("спаны: %s", dump(spans))
+	}
+}
