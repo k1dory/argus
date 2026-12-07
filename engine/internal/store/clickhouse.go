@@ -542,9 +542,11 @@ type EngineLifecycle struct {
 // LastEngineLifecycle — последнее событие жизненного цикла движка этого узла
 // (engine.started | engine.stopped, attrs.transport internal) за весь срок
 // хранения events (TTL 180 дней): после месяца работы аварийный рестарт иначе
-// выглядел бы первым запуском. Чтение — от новых к старым до первой строки
-// (ORDER BY ts DESC LIMIT 1), обычно — последние парты. По нему старт отличает
-// штатный перезапуск от оборванного (OOM, kill).
+// выглядел бы первым запуском. Ключ сортировки events начинается с ts, фильтр
+// по source_class/node парты не отсекает — один запрос на 180 дней читал всю
+// таблицу (2+ млрд строк, ~26 ГБ, 40 с). Поэтому окно расширяется ступенями
+// (lifecycleWindowsDays): обычно ответ находится в первые сутки. По нему старт
+// отличает штатный перезапуск от оборванного (OOM, kill).
 func (c *ClickHouse) LastEngineLifecycle(ctx context.Context, node string) (action, at string, err error) {
 	row, err := c.LastEngineLifecycleRow(ctx, node)
 	return row.Action, row.At, err
@@ -552,23 +554,36 @@ func (c *ClickHouse) LastEngineLifecycle(ctx context.Context, node string) (acti
 
 // LastEngineLifecycleRow — то же со снимком oom_kill прошлого старта.
 func (c *ClickHouse) LastEngineLifecycleRow(ctx context.Context, node string) (EngineLifecycle, error) {
+	for _, days := range lifecycleWindowsDays {
+		row, found, err := c.lastEngineLifecycleWithin(ctx, node, days)
+		if err != nil || found {
+			return row, err
+		}
+	}
+	return EngineLifecycle{}, nil
+}
+
+// lifecycleWindowsDays — ступени поиска; последняя равна TTL events.
+var lifecycleWindowsDays = []int{1, 7, 30, 180}
+
+func (c *ClickHouse) lastEngineLifecycleWithin(ctx context.Context, node string, days int) (EngineLifecycle, bool, error) {
 	out, err := c.do(ctx, `SELECT action, toString(ts) AS at, attrs['oom_kill'] AS oom_kill FROM events
-		WHERE ts >= now() - INTERVAL 180 DAY AND source_class = 'telemetry' AND source = 'argus.system'
+		WHERE ts >= now() - toIntervalDay({days:UInt32}) AND source_class = 'telemetry' AND source = 'argus.system'
 		  AND product = 'engine' AND node = {node:String} AND action IN ('engine.started', 'engine.stopped')
 		  AND attrs['transport'] = 'internal'
-		ORDER BY ts DESC LIMIT 1 FORMAT JSONEachRow`, nil, map[string]string{"node": node})
+		ORDER BY ts DESC LIMIT 1 FORMAT JSONEachRow`, nil, map[string]string{"node": node, "days": strconv.Itoa(days)})
 	if err != nil {
-		return EngineLifecycle{}, err
+		return EngineLifecycle{}, false, err
 	}
 	line := bytes.TrimSpace(out)
 	if len(line) == 0 {
-		return EngineLifecycle{}, nil
+		return EngineLifecycle{}, false, nil
 	}
 	var row EngineLifecycle
 	if err := json.Unmarshal(line, &row); err != nil {
-		return EngineLifecycle{}, errors.New("events: неожиданная строка ответа ClickHouse")
+		return EngineLifecycle{}, false, errors.New("events: неожиданная строка ответа ClickHouse")
 	}
-	return row, nil
+	return row, true, nil
 }
 
 // OperatorState — актуальные статус/владелец/заметка инцидентов, как их
