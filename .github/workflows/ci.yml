@@ -186,6 +186,7 @@ jobs:
           go test -count=1 ./scripts/changelog_release_test.go
           go test -count=1 ./scripts/asn_update_test.go
           go test -count=1 ./scripts/backup_test.go
+          go test -count=1 ./scripts/telemetry_sync_test.go
           go test -count=1 ./.github/workflows/changelog_test.go
           go test -count=1 ./.github/workflows/registry_smoke_regression_test.go
 

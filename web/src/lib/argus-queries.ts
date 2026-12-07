@@ -5,6 +5,7 @@ import { isAlive, RHYTHM_QUANTILE, RHYTHM_WINDOW_DAYS, silenceThresholdSec } fro
 import crypto from "node:crypto";
 import { clampInt, clampPage } from "./shared/limits";
 import { chCommand, chQuery as chQueryRaw, ClickHouseError } from "./clickhouse";
+import { traceHeaders } from "./otel/propagate";
 
 /** Серверные лимиты на все запросы консоли к ClickHouse: пользователь консоли
  *  без квот, а скан за 30 дней — полный. Тот же набор, что в search.ts. */
@@ -799,9 +800,12 @@ export type EngineRule = {
   Profile: string;
 };
 
-/** Заголовки запросов к движку: все ручки, кроме /healthz, требуют X-Argus-Token. */
-const engineAuth = (): Record<string, string> =>
-  process.env.ENGINE_TOKEN ? { "X-Argus-Token": process.env.ENGINE_TOKEN } : {};
+/** Заголовки запросов к движку: все ручки, кроме /healthz, требуют X-Argus-Token;
+ *  traceparent — движок продолжает трассу консоли (трассировка выключена — его нет). */
+const engineAuth = (): Record<string, string> => ({
+  ...traceHeaders(),
+  ...(process.env.ENGINE_TOKEN ? { "X-Argus-Token": process.env.ENGINE_TOKEN } : {}),
+});
 const engineHeaders = (): Record<string, string> => ({ "Content-Type": "application/json", ...engineAuth() });
 
 export async function engineRules(): Promise<{ rules: EngineRule[]; health: Record<string, unknown> | null; error: string | null }> {

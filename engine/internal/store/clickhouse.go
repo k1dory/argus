@@ -19,6 +19,7 @@ import (
 	"github.com/devitex-soft/argus/engine/internal/eval"
 	"github.com/devitex-soft/argus/engine/internal/incidents"
 	"github.com/devitex-soft/argus/engine/internal/model"
+	"github.com/devitex-soft/argus/engine/internal/telemetry"
 )
 
 type ClickHouse struct {
@@ -60,7 +61,12 @@ func (c *ClickHouse) InsertEvents(ctx context.Context, events []*model.Event) er
 	return c.insert(ctx, "events", rows)
 }
 
-func (c *ClickHouse) do(ctx context.Context, query string, body io.Reader, params map[string]string) ([]byte, error) {
+func (c *ClickHouse) do(ctx context.Context, query string, body io.Reader, params map[string]string) (out []byte, err error) {
+	// Клиентский спан запроса: операция и таблица, HTTP-код и код исключения;
+	// ни SQL, ни параметров, ни текста исключения (он цитирует данные).
+	ctx, span := telemetry.StartDB(ctx, query)
+	status, code := 0, ""
+	defer func() { telemetry.EndDB(span, status, code, err) }()
 	q := url.Values{}
 	q.Set("database", c.db)
 	q.Set("date_time_input_format", "best_effort")
@@ -75,7 +81,6 @@ func (c *ClickHouse) do(ctx context.Context, query string, body io.Reader, param
 		q.Set("param_"+k, v)
 	}
 	var req *http.Request
-	var err error
 	if body != nil {
 		q.Set("query", query)
 		req, err = http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/?"+q.Encode(), body)
@@ -91,8 +96,9 @@ func (c *ClickHouse) do(ctx context.Context, query string, body io.Reader, param
 		return nil, fmt.Errorf("clickhouse: %w", err)
 	}
 	defer resp.Body.Close()
+	status, code = resp.StatusCode, resp.Header.Get("X-ClickHouse-Exception-Code")
 	const maxResponseBytes = 256 << 20
-	out, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
+	out, err = io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("clickhouse response: %w", err)
 	}

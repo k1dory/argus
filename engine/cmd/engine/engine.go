@@ -15,6 +15,8 @@ import (
 	"syscall"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+
 	"github.com/devitex-soft/argus/engine/internal/analyst"
 	"github.com/devitex-soft/argus/engine/internal/enrich"
 	"github.com/devitex-soft/argus/engine/internal/eval"
@@ -25,6 +27,7 @@ import (
 	"github.com/devitex-soft/argus/engine/internal/respond"
 	"github.com/devitex-soft/argus/engine/internal/rules"
 	"github.com/devitex-soft/argus/engine/internal/store"
+	"github.com/devitex-soft/argus/engine/internal/telemetry"
 	"github.com/devitex-soft/argus/engine/internal/webhook"
 )
 
@@ -399,6 +402,19 @@ func run(dirs ruleSet) {
 		env("CLICKHOUSE_USER", "default"), env("CLICKHOUSE_PASSWORD", ""))
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	// Трассировка (OpenTelemetry) — только при заданном OTEL_EXPORTER_OTLP_ENDPOINT;
+	// отказ настройки не останавливает движок.
+	stopTracing, err := telemetry.Setup(ctx, "argus-engine", env("APP_VERSION", "dev"))
+	if err != nil {
+		slog.Error("трассировка не включена", "err", err)
+	}
+	defer func() {
+		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := stopTracing(sctx); err != nil {
+			telemetry.ExportError(err)
+		}
+	}()
 	e := newEngine(ctx, dirs, rs, acfg, ch, token, env("METRICS_TOKEN", token))
 	e.m.rulesRejected.Store(int64(len(rejected)))
 	e.noteRejected(rejected, rs, time.Now())
@@ -597,21 +613,27 @@ func (e *engine) loop(ctx context.Context, poll time.Duration) {
 	ticker := time.NewTicker(poll)
 	defer ticker.Stop()
 	for {
+		// Спан на проход цикла (не на событие): опрос, правила, запись — его
+		// дочерние; в атрибутах — только счётчики.
+		cctx, span := telemetry.Span(ctx, "engine.cycle")
 		e.maybeReload(false)
-		e.maybeSyncIdentities(ctx, false)
-		e.syncRespondMode(ctx)
+		e.maybeSyncIdentities(cctx, false)
+		e.syncRespondMode(cctx)
 		rs := e.current()
 		// Страницы обрабатываются по одной: в памяти живёт одна страница плюс
 		// буфер кандидатов, а не весь хвост с курсора. После рестарта на
 		// стенде с NetFlow (≈800 тыс. событий в час) накопленный хвост целиком
 		// не помещался в лимит контейнера и движок уходил в цикл OOM.
 		polled, evicted := 0, 0
-		next, err := e.pollEvents(ctx, cursor, func(events []*model.Event) {
+		pctx, pspan := telemetry.Span(cctx, "engine.poll")
+		next, err := e.pollEvents(pctx, cursor, func(events []*model.Event) {
 			polled += len(events)
 			var n int
-			buffer, n = e.ingest(ctx, rs, events, buffer)
+			buffer, n = e.ingest(pctx, rs, events, buffer)
 			evicted += n
 		})
+		pspan.SetAttributes(attribute.Int("argus.events.polled", polled), attribute.Int("argus.buffer.evicted", evicted))
+		telemetry.End(pspan, err)
 		if err != nil {
 			slog.Warn("events", "err", err)
 			e.m.pollErrors.Add(1)
@@ -628,13 +650,15 @@ func (e *engine) loop(ctx context.Context, poll time.Duration) {
 				e.m.bufferEvicted.Add(int64(evicted))
 				slog.Warn("buffer: кандидатов больше ENGINE_BUFFER_MAX — самые старые выброшены, окно широких правил урезано", "evicted", evicted, "max", e.bufferMax, "polled", polled)
 			}
-			buffer = e.cycle(ctx, rs, buffer)
+			buffer = e.cycle(cctx, rs, buffer)
 			e.m.bufferEvents.Store(int64(len(buffer)))
 			e.m.lastRun.Store(time.Now().Unix())
 		}
-		e.checkDisks(ctx, time.Now())
-		e.flushRulesEvents(ctx)
-		e.flushDigests(ctx)
+		e.checkDisks(cctx, time.Now())
+		e.flushRulesEvents(cctx)
+		e.flushDigests(cctx)
+		span.SetAttributes(attribute.Int("argus.rules", len(rs)), attribute.Int("argus.events.polled", polled), attribute.Int("argus.buffer.events", len(buffer)))
+		telemetry.End(span, err)
 		go e.expireBlocks(context.WithoutCancel(ctx), time.Now())
 		select {
 		case <-ticker.C:
@@ -682,8 +706,13 @@ func (e *engine) cycle(ctx context.Context, rs []*rules.Rule, buffer []*model.Ev
 	}
 	exc = eval.SanitizeExceptions(exc, e.warnException)
 	now := time.Now()
+	_, espan := telemetry.Span(ctx, "engine.evaluate", attribute.Int("argus.rules", len(rs)), attribute.Int("argus.buffer.events", len(buffer)))
 	dets, closers := eval.Evaluate(eval.Input{Rules: rs, Events: buffer, Now: now, Exceptions: exc, Absence: e.absence})
 	created, updated, dropped := e.reg.Apply(dets, now)
+	espan.SetAttributes(attribute.Int("argus.detections", len(dets)), attribute.Int("argus.closers", len(closers)),
+		attribute.Int("argus.incidents.created", len(created)), attribute.Int("argus.incidents.updated", len(updated)),
+		attribute.Int("argus.incidents.dropped", len(dropped)))
+	espan.End()
 	var toWrite []*incidents.Incident
 	engineClosed := map[string]bool{}
 	toWrite = append(toWrite, updated...)

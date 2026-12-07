@@ -21,6 +21,11 @@ import (
 	"time"
 
 	"github.com/devitex-soft/argus/engine/internal/incidents"
+
+	"github.com/devitex-soft/argus/engine/internal/telemetry"
+
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
 )
 
 // Типы событий.
@@ -397,6 +402,11 @@ func (d *Dispatcher) save(ctx context.Context, r Record) error {
 func (d *Dispatcher) process(ctx context.Context, j job) {
 	r, p := j.route, j.payload
 	m := d.metrics[r.Name]
+	// Спан доставки: имя цели (из конфига), событие и попытка; HTTP-спан цели —
+	// дочерний, без адреса. Текст ответа цели в спан не идёт.
+	ctx, span := telemetry.Span(ctx, "engine.webhook.deliver", attribute.String("argus.webhook.target", r.Name),
+		attribute.String("argus.webhook.event", p.Event), attribute.Int("argus.webhook.attempt", j.attempt+1))
+	defer span.End()
 	key := r.Target.DedupKey(p)
 	unlock := d.lock(r.Name + "|" + key)
 	defer unlock()
@@ -425,10 +435,12 @@ func (d *Dispatcher) process(ctx context.Context, j job) {
 	ref, err := r.Target.Deliver(actx, p, rec, checkpoint)
 	if err != nil {
 		if IsPermanent(err) {
+			span.SetStatus(codes.Error, "webhook: отклонено целью")
 			m.Failed.Add(1)
 			slog.Error("webhook: доставка отклонена целью", "target", r.Name, "incident", p.Incident.ID, "event", p.Event, "err", err)
 			return
 		}
+		span.SetStatus(codes.Error, "webhook: повтор")
 		d.retry(j, err)
 		return
 	}

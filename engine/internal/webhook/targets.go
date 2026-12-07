@@ -16,12 +16,15 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/devitex-soft/argus/engine/internal/telemetry"
 )
 
 // newHTTPClient — без редиректов: токен не должен уйти на другой хост.
 func newHTTPClient() *http.Client {
 	return &http.Client{
 		Timeout:       15 * time.Second,
+		Transport:     telemetry.Transport(nil, false), // спан доставки без адреса; traceparent цели не уходит
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 }

@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/devitex-soft/argus/engine/internal/incidents"
+
+	"github.com/devitex-soft/argus/engine/internal/telemetry"
 )
 
 func TestPromptWrapsDataAndNeutralizesMarkers(t *testing.T) {
@@ -150,7 +152,7 @@ func TestClientForbidsRedirectsAndPublicDial(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tr := c2.Transport.(*http.Transport)
+	tr := telemetry.Unwrap(c2.Transport).(*http.Transport)
 	if _, err := tr.DialContext(context.Background(), "tcp", "8.8.8.8:443"); err == nil || !strings.Contains(err.Error(), "публичный") {
 		t.Fatalf("DialContext на публичный адрес вне allow_hosts должен отказывать: %v", err)
 	}

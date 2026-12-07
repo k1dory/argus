@@ -1,4 +1,4 @@
-.PHONY: up up-dev down demo deploy verify-images build test policy-test rust-test go-test sample logs migrate rules-test replay collector-test engine-test mcp mcp-test triage-test lint check
+.PHONY: telemetry-sync up up-dev down demo deploy verify-images build test policy-test rust-test go-test sample logs migrate rules-test replay collector-test engine-test mcp mcp-test triage-test lint check
 
 APP_VERSION := $(shell cat VERSION)
 COMPOSE_DEV := docker compose --env-file .env.dev -f docker-compose.yml -f docker-compose.dev.yml
@@ -84,6 +84,9 @@ mcp: ## Собрать локальный бинарник MCP-сервера (b
 
 mcp-test:
 	cd mcp && go vet ./... && go test ./...
+
+telemetry-sync: ## Копии пакета трассировки engine/internal/telemetry → collector/, mcp/ (сверяет scripts/telemetry_sync_test.go)
+	@for m in collector mcp; do rm -f $$m/internal/telemetry/*.go && mkdir -p $$m/internal/telemetry && cp engine/internal/telemetry/*.go $$m/internal/telemetry/; done
 
 triage-test: ## Общий модуль редакции и точных фильтров (MCP, вебхук движка)
 	cd triage && go vet ./... && go test -race ./...

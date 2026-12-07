@@ -11,6 +11,10 @@ import (
 	"time"
 
 	"github.com/devitex-soft/argus/collector/internal/model"
+
+	"github.com/devitex-soft/argus/collector/internal/telemetry"
+
+	"go.opentelemetry.io/otel/attribute"
 )
 
 // Stats — счётчики писателя для /metrics.
@@ -286,6 +290,10 @@ func (w *Writer) Write(ctx context.Context, rows []any) {
 // WriteBatch вставляет один батч по стратегии; ctx — на ожидания, вставка сама
 // по себе не отменяется, чтобы при остановке успеть дописать.
 func (w *Writer) WriteBatch(ctx context.Context, b Batch) {
+	// Спан на батч (не на событие): число строк; вставки и бисекция — дочерние
+	// спаны ClickHouse. Батч из фоновой очереди начинает свою трассу.
+	ctx, span := telemetry.Span(ctx, "collector.write_batch", attribute.Int("argus.rows", len(b.Rows)), attribute.Bool("argus.spooled", b.file != ""))
+	defer span.End()
 	w.Queue.retryAcks()
 	if b.file != "" {
 		w.writeDurable(ctx, b)
@@ -296,7 +304,7 @@ func (w *Writer) WriteBatch(ctx context.Context, b Batch) {
 	delay := w.Backoff
 	budget := bisectBudget // один на весь WriteBatch, повторы его не пополняют
 	for attempt := 1; ; attempt++ {
-		err := w.insert(rows)
+		err := w.insert(ctx, rows)
 		if err == nil {
 			w.Queue.clearStall(&b)
 			return
@@ -355,7 +363,7 @@ func (w *Writer) writeDurable(ctx context.Context, b Batch) {
 	delay := w.Backoff
 	budget := bisectBudget
 	for attempt := 1; ; attempt++ {
-		err := w.insert(b.Rows)
+		err := w.insert(ctx, b.Rows)
 		if err == nil {
 			if err := w.Queue.ack(b); err != nil {
 				slog.Error("spool ack", "err", err, "file", b.file)
@@ -429,8 +437,10 @@ func (w *Writer) requeue(ctx context.Context, b Batch, delay time.Duration, err 
 }
 
 // insert — одна попытка; успех сразу учитывается в Stats.Inserted.
-func (w *Writer) insert(rows []any) error {
-	if err := w.Ins.InsertEvents(context.Background(), rows); err != nil {
+// Вставка не отменяется остановкой (WithoutCancel): при дренаже батч дописывается;
+// из ctx берётся только спан.
+func (w *Writer) insert(ctx context.Context, rows []any) error {
+	if err := w.Ins.InsertEvents(context.WithoutCancel(ctx), rows); err != nil {
 		return err
 	}
 	w.Stats.Inserted.Add(uint64(len(rows)))
@@ -489,7 +499,7 @@ func (w *Writer) resolve(ctx context.Context, rows []any, err error, keepUnrejec
 				continue
 			}
 			*budget--
-			switch perr := w.insert(part); {
+			switch perr := w.insert(ctx, part); {
 			case perr == nil:
 			case isData(perr) && len(part) == 1:
 				rejects = append(rejects, part...)
