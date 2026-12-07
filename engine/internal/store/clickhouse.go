@@ -96,7 +96,7 @@ func (c *ClickHouse) do(ctx context.Context, query string, body io.Reader, param
 		return nil, fmt.Errorf("clickhouse: %w", err)
 	}
 	defer resp.Body.Close()
-	status, code = resp.StatusCode, resp.Header.Get("X-ClickHouse-Exception-Code")
+	status = resp.StatusCode
 	const maxResponseBytes = 256 << 20
 	out, err = io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
@@ -106,12 +106,15 @@ func (c *ClickHouse) do(ctx context.Context, query string, body io.Reader, param
 		return nil, fmt.Errorf("clickhouse response exceeds %d bytes", maxResponseBytes)
 	}
 	if resp.StatusCode != http.StatusOK {
+		code = chCode(resp, out)
 		return nil, chError(resp, out)
 	}
-	if code := resp.Header.Get("X-ClickHouse-Exception-Code"); code != "" && code != "0" {
+	if hdr := resp.Header.Get("X-ClickHouse-Exception-Code"); hdr != "" && hdr != "0" {
+		code = chCode(resp, out)
 		return nil, chError(resp, out)
 	}
 	if loc := responseException.FindIndex(out); loc != nil {
+		code = chCode(resp, out[loc[0]:])
 		return nil, chError(resp, out[loc[0]:])
 	}
 	return out, nil
@@ -119,10 +122,8 @@ func (c *ClickHouse) do(ctx context.Context, query string, body io.Reader, param
 
 var exceptionCode = regexp.MustCompile(`Code:\s*(\d+)`)
 
-// chError — ошибка ClickHouse без текста исключения: он цитирует данные запроса
-// (вердикт, строку события), а ошибка уходит в журнал движка. Статус, код (из
-// заголовка или тела) и query_id; полный текст — в system.query_log.
-func chError(resp *http.Response, body []byte) error {
+// chCode — код исключения ClickHouse: из заголовка, иначе из тела; пусто — нет.
+func chCode(resp *http.Response, body []byte) string {
 	code := strings.TrimSpace(resp.Header.Get("X-ClickHouse-Exception-Code"))
 	if _, err := strconv.Atoi(code); err != nil || code == "0" {
 		code = ""
@@ -130,6 +131,14 @@ func chError(resp *http.Response, body []byte) error {
 			code = string(m[1])
 		}
 	}
+	return code
+}
+
+// chError — ошибка ClickHouse без текста исключения: он цитирует данные запроса
+// (вердикт, строку события), а ошибка уходит в журнал движка. Статус, код (из
+// заголовка или тела) и query_id; полный текст — в system.query_log.
+func chError(resp *http.Response, body []byte) error {
+	code := chCode(resp, body)
 	msg := "clickhouse HTTP " + strconv.Itoa(resp.StatusCode)
 	if code != "" {
 		msg += " code " + code

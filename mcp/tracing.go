@@ -92,7 +92,7 @@ func withRequestSpan(ctx context.Context, h http.Header) context.Context {
 }
 
 // serveUntilSignal — HTTP до SIGINT/SIGTERM, затем остановка с дренажом (не
-// дольше 10 секунд) и возврат: спаны досылает отложенный flushTracing в main.
+// дольше 4 секунд) и возврат: спаны досылает отложенный flushTracing в main.
 // Без обработчика сигнала процесс завершался сразу и терял очередь спанов.
 func serveUntilSignal(srv *http.Server) error {
 	sig, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -103,8 +103,12 @@ func serveUntilSignal(srv *http.Server) error {
 	select {
 	case err = <-errc:
 	case <-sig.Done():
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		_ = srv.Shutdown(ctx)
+		// Бюджет остановки — в 10 с docker stop: дренаж до 4 с, затем открытые
+		// SSE-потоки закрываются принудительно, досылка спанов — до 5 с.
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		if srv.Shutdown(ctx) != nil {
+			_ = srv.Close()
+		}
 		cancel()
 	}
 	if errors.Is(err, http.ErrServerClosed) {

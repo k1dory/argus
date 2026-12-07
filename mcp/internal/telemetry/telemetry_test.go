@@ -495,3 +495,18 @@ func TestTransportBodyReadFailure(t *testing.T) {
 		t.Fatalf("спаны: %s", dump(spans))
 	}
 }
+
+// 413 под обёрткой по-прежнему закрывает соединение (MaxBytesReader).
+func TestServer413ClosesConnection(t *testing.T) {
+	record(t)
+	h := Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4)); err != nil {
+			http.Error(w, "too large", http.StatusRequestEntityTooLarge)
+		}
+	}), ServerOptions{})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader("0123456789")))
+	if rec.Code != http.StatusRequestEntityTooLarge || rec.Header().Get("Connection") != "close" {
+		t.Fatalf("код %d, Connection %q", rec.Code, rec.Header().Get("Connection"))
+	}
+}

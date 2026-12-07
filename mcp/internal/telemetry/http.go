@@ -110,6 +110,12 @@ func (w *statusWriter) WriteHeader(code int) {
 	if w.code == 0 {
 		w.code = code
 	}
+	if code == http.StatusRequestEntityTooLarge {
+		// http.MaxBytesReader закрывает соединение после 413 через приватный
+		// интерфейс *response, который обёртка не передаёт: без Connection: close
+		// сервер дочитывал бы остаток тела (и ждал замершего клиента).
+		w.Header().Set("Connection", "close")
+	}
 	w.ResponseWriter.WriteHeader(code)
 }
 
