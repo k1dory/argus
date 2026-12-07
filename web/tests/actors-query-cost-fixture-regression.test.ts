@@ -107,6 +107,8 @@ async function runSetup(t: TestContext, options: Options = {}) {
     "node:fs": { readdirSync },
     "../src/lib/shared/log-query": { chTs },
     "./clickhouse-error-names": { CH_ERROR_NAMES },
+    // Спан запроса к ClickHouse (трассировка): в изолированной фикстуре — без OpenTelemetry.
+    "./otel/db-span": { withDbSpan: (_sql: string, fn: (span: { setAttribute: () => void }) => unknown) => fn({ setAttribute: () => undefined }) },
     "./shared/ranges": ranges,
     "server-only": {},
     "node:test": {
