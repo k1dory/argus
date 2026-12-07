@@ -768,6 +768,9 @@ export type ActorReport = {
   summary: { events: number; by_source_class: Record<string, number>; nodes: NodeStat[]; src_ips: IpStat[]; incidents: number };
   sources: SourceCoverage[];
   sections: Record<Section, LogItem[]>;
+  /** Выборки по разделам не запрашивались (страница до явного открытия списка):
+   *  sections — лишь раскладка таймлайна. В API и экспорте поля нет. */
+  sections_skipped?: true;
   incidents: ActorIncident[];
   timeline: LogItem[];
   limit: number;

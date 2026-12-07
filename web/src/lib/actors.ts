@@ -375,7 +375,58 @@ export type ReportOptions = {
   /** Сессия разбора видит только свой инцидент и связанные с ним. */
   incidentIds?: string[];
   now?: number;
+  /** false — не запрашивать выборки по разделам (sections — раскладка таймлайна,
+   *  sections_skipped: true). По умолчанию — запрашивать (API, экспорт). */
+  sections?: boolean;
 };
+
+/** Сводка паспорта: классы источников, узлы, адреса, покрытие источников. */
+export type SummaryAggregates = { classes: ClassCount[]; nodes: NodeStat[]; ips: IpStat[]; sources: SourceCoverage[] };
+const EMPTY_SUMMARY: SummaryAggregates = { classes: [], nodes: [], ips: [], sources: [] };
+
+/** Пределы частей сводки (как у прежних отдельных запросов); классов — все. */
+const SUMMARY_LIMITS = { node: 50, ip: 50, source: 100 } as const;
+
+/**
+ * Четыре агрегата сводки одним проходом по events: раньше это
+ * были четыре запроса, и каждый читал всё окно субъекта заново. Результат —
+ * тот же, что у прежних запросов: классы — все, узлы и адреса — топ-50 без
+ * пустых, источники — топ-100; порядок — по убыванию числа событий (при
+ * равенстве — по ключу, чтобы срез был стабильным).
+ * Каждая строка размножается ARRAY JOIN в четыре ключа (класс, узел, адрес,
+ * источник+класс) и агрегируется одним GROUP BY: чтение одно. Топ-N частей —
+ * groupArraySorted(N) (частичная сортировка с ограниченной памятью), а не
+ * row_number() по всем группам: оконная сортировка в 24.8 идёт без limit. GROUPING SETS
+ * не взят: на 24.8 раз из нескольких прогонов grouping() терял класс в сводке.
+ */
+export async function summaryAggregates(where: string, params: Record<string, string | number>): Promise<SummaryAggregates> {
+  // Кортеж части: (−count, ключи…) — по нему groupArraySorted берёт топ-N без полной сортировки.
+  type Part = [neg: string | number, source_class: string, node: string, src_ip: string, source: string, count: string | number, first_ts: string, last_ts: string];
+  type Row = { c: Part[]; n: Part[]; i: Part[]; s: Part[] };
+  const rows = await chQuery<Row>(
+    `SELECT groupArrayIf(r, k = 'class') AS c,
+            groupArraySortedIf(${SUMMARY_LIMITS.node})(r, k = 'node' AND node != '') AS n,
+            groupArraySortedIf(${SUMMARY_LIMITS.ip})(r, k = 'ip' AND src_ip != '') AS i,
+            groupArraySortedIf(${SUMMARY_LIMITS.source})(r, k = 'source') AS s
+     FROM (
+       SELECT p.1 AS k, p.2 AS source, p.3 AS source_class, p.4 AS node, p.5 AS src_ip,
+              tuple(-toInt64(count()), source_class, node, src_ip, source, count(), toString(min(e_ts)), toString(max(e_ts))) AS r
+       FROM (SELECT ts AS e_ts, source AS e_src, source_class AS e_cls, node AS e_node, src_ip AS e_ip FROM events WHERE ${where})
+       ARRAY JOIN [('class', '', e_cls, '', ''), ('node', '', '', e_node, ''), ('ip', '', '', '', e_ip), ('source', e_src, e_cls, '', '')] AS p
+       GROUP BY p
+     )`,
+    params,
+  );
+  const row = rows[0] ?? { c: [], n: [], i: [], s: [] };
+  const byCount = (a: Part, b: Part) => Number(a[0]) - Number(b[0]) || (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0);
+  const out: SummaryAggregates = {
+    classes: [...row.c].sort(byCount).map((r) => ({ source_class: r[1], count: Number(r[5]) })),
+    nodes: row.n.map((r) => ({ node: r[2], count: Number(r[5]), first_ts: r[6], last_ts: r[7] })),
+    ips: row.i.map((r) => ({ src_ip: r[3], count: Number(r[5]), first_ts: r[6], last_ts: r[7] })),
+    sources: row.s.map((r) => ({ source: r[4], source_class: r[1], count: Number(r[5]), first_ts: r[6], last_ts: r[7] })),
+  };
+  return out;
+}
 
 function bindPredicate(bind: TriageBinding, params: Record<string, string | number>): string {
   const parts: string[] = [];
@@ -428,14 +479,14 @@ export async function actorReport(person: Person, aliases: Alias[], range: Actor
 
   // Разделы — своей выборкой каждый: в общей ленте частый раздел вытеснял бы остальные.
   const shown = SECTIONS.filter((s) => s !== "other");
-  const secP = Promise.all(shown.map((s) => safeQuery(() => chQuery<Record<string, unknown>>(
+  // Пять выборок по разделам — самые тяжёлые запросы паспорта; страница их не
+  // запрашивает, пока список не открыт явно (opts.sections === false).
+  const withSections = opts.sections !== false;
+  const secP = withSections ? Promise.all(shown.map((s) => safeQuery(() => chQuery<Record<string, unknown>>(
     `SELECT ${LOG_COLUMNS} FROM events WHERE ${base} AND ${SECTION_SQL} = {section:String} ORDER BY ts DESC LIMIT {limit:UInt32}`,
-    { ...tlParams, section: s }))));
-  const [classes, nodes, ips, sources, incRows, tl, amb] = await Promise.all([
-    safeQuery(() => chQuery<{ source_class: string; count: string | number }>(`SELECT source_class, count() AS count FROM events WHERE ${base} GROUP BY source_class ORDER BY count DESC`, params)),
-    safeQuery(() => chQuery<NodeStat>(`SELECT node, count() AS count, toString(min(ts)) AS first_ts, toString(max(ts)) AS last_ts FROM events WHERE ${base} AND node != '' GROUP BY node ORDER BY count DESC LIMIT 50`, params)),
-    safeQuery(() => chQuery<IpStat>(`SELECT src_ip, count() AS count, toString(min(ts)) AS first_ts, toString(max(ts)) AS last_ts FROM events WHERE ${base} AND src_ip != '' GROUP BY src_ip ORDER BY count DESC LIMIT 50`, params)),
-    safeQuery(() => chQuery<SourceCoverage>(`SELECT source, source_class, count() AS count, toString(min(ts)) AS first_ts, toString(max(ts)) AS last_ts FROM events WHERE ${base} GROUP BY source, source_class ORDER BY count DESC LIMIT 100`, params)),
+    { ...tlParams, section: s })))) : Promise.resolve(null);
+  const [summary, incRows, tl, amb] = await Promise.all([
+    safeQuery(() => summaryAggregates(base, params)),
     // Алиасы created_s/first_s: одноимённый алиас затенял бы колонку в WHERE (String против DateTime).
     safeQuery(() => incParts.length === 0 ? Promise.resolve([]) : chQuery<IncidentRaw>(
       `SELECT incident_id AS id, level, status, rule_id, rule_title, toString(created_at) AS created_s, actor_name, toString(first_ts) AS first_s
@@ -452,10 +503,9 @@ export async function actorReport(person: Person, aliases: Alias[], range: Actor
     missing.push(label);
     return empty;
   };
-  const byClass = take(classes, "сводка по классам", [] as { source_class: string; count: string | number }[]).map((c): ClassCount => ({ source_class: c.source_class, count: Number(c.count) }));
-  const nodeStats = take(nodes, "узлы", [] as NodeStat[]).map((n) => ({ ...n, count: Number(n.count) }));
-  const ipStats = take(ips, "адреса", [] as IpStat[]).map((n) => ({ ...n, count: Number(n.count) }));
-  const coverage = take(sources, "источники", [] as SourceCoverage[]).map((s) => ({ ...s, count: Number(s.count) }));
+  // Сводка — один проход: упал он — недоступны все четыре её части.
+  if (!summary.ok) missing.push("сводка по классам", "узлы", "адреса", "источники");
+  const { classes: byClass, nodes: nodeStats, ips: ipStats, sources: coverage } = summary.ok ? summary.data : EMPTY_SUMMARY;
   // Инцидент — субъекта, только если алиас действовал на first_ts инцидента.
   const allowed = opts.incidentIds ? new Set(opts.incidentIds) : null;
   const incidents: ActorIncident[] = take(incRows, "инциденты", [] as IncidentRaw[])
@@ -465,7 +515,7 @@ export async function actorReport(person: Person, aliases: Alias[], range: Actor
   const timeline: LogItem[] = take(tl, "таймлайн", [] as Record<string, unknown>[]).map(toLogItem);
   const secRows = await secP;
   const sections = bucketEvents(timeline);
-  shown.forEach((s, i) => { sections[s] = take(secRows[i], `раздел «${SECTION_LABELS[s]}»`, [] as Record<string, unknown>[]).map(toLogItem); });
+  if (secRows) shown.forEach((s, i) => { sections[s] = take(secRows[i], `раздел «${SECTION_LABELS[s]}»`, [] as Record<string, unknown>[]).map(toLogItem); });
   let ambiguous: string[] = [];
   if (amb.ok) ambiguous = [...ambiguousAliases(amb.data, w)].filter((k) => aliases.some((a) => aliasKey(a) === k));
   else missing.push("проверка неоднозначности");
@@ -480,6 +530,7 @@ export async function actorReport(person: Person, aliases: Alias[], range: Actor
     },
     sources: coverage,
     sections,
+    ...(withSections ? {} : { sections_skipped: true as const }),
     incidents, timeline, limit, missing,
     generated_at: chTs(now),
   };
