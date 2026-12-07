@@ -27,7 +27,10 @@ const num = <T extends { count: string | number }>(rows: T[]) => rows.map((r) =>
 test("сводка одним проходом совпадает с прежними четырьмя запросами", { skip }, async () => {
   const run = randomBytes(5).toString("hex");
   const pfx = `sum.${run}.`;
-  const t0 = Date.parse("2026-11-01T00:00:00Z");
+  // Время — свежее: у events TTL 30 дней для source_class = 'netflow', и фоновое
+  // слияние удаляло старую фикстуру netflow между прежними запросами и новым
+  // (CI #140 — «пропал класс netflow» был артефактом теста, не запроса).
+  const t0 = Math.floor((Date.now() - 6 * 3_600_000) / 1000) * 1000;
   const rows: Record<string, string | number>[] = [];
   let k = 0;
   const ev = (o: Record<string, string | number>) => rows.push({
@@ -45,6 +48,8 @@ test("сводка одним проходом совпадает с прежн�
     const q = ch().chQuery;
     const [classes, nodes, ips, sources] = await Promise.all([q<{ source_class: string; count: string }>(OLD.classes(where), params), q<{ node: string; count: string; first_ts: string; last_ts: string }>(OLD.nodes(where), params), q<{ src_ip: string; count: string; first_ts: string; last_ts: string }>(OLD.ips(where), params), q<{ source: string; source_class: string; count: string; first_ts: string; last_ts: string }>(OLD.sources(where), params)]);
     const got = await actors().summaryAggregates(where, params);
+    const again = await q<{ source_class: string; count: string }>(OLD.classes(where), params);
+    assert.deepEqual(num(again), num(classes), "данные фикстуры не менялись между запросами");
     assert.deepEqual(got.classes, num(classes));
     assert.deepEqual(got.nodes, num(nodes));
     assert.equal(got.nodes.length, 50);
