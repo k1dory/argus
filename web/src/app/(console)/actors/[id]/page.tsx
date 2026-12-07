@@ -42,6 +42,8 @@ export default async function ActorPage({ params, searchParams }: PageProps<"/ac
   const sp = await searchParams;
   const range = parseActorRange(typeof sp.range === "string" ? sp.range : undefined);
   const feed = parseFeedFilter(typeof sp.feed === "string" ? sp.feed : undefined);
+  // Выборки «по разделам» — пять тяжёлых запросов к events: только по явной ссылке.
+  const raw = sp.raw === "1";
   const base = `/actors/${encodeURIComponent(id)}`;
 
   // Сначала журнал действий: нет записи о просмотре — нет данных.
@@ -71,7 +73,7 @@ export default async function ActorPage({ params, searchParams }: PageProps<"/ac
   const [person, aliases] = pr.data;
   if (!person) notFound();
   const [rr, tr] = await Promise.all([
-    safeQuery(() => actorReport(person, aliases, range, TIMELINE_LIMIT)),
+    safeQuery(() => actorReport(person, aliases, range, TIMELINE_LIMIT, { sections: raw })),
     safeQuery(() => actorTrace(aliases, range)),
   ]);
   if (rr.ok && tr.ok) attachIncidents(tr.data.sessions, rr.data.incidents, tr.data.gapMs);
@@ -107,7 +109,7 @@ export default async function ActorPage({ params, searchParams }: PageProps<"/ac
           {aliasesBlock}
         </>
       ) : (
-        <ReportBody r={rr.data} range={range} trace={tr.ok ? tr.data : null} traceError={tr.ok ? null : tr.error} feed={feed} base={base} aliasesBlock={aliasesBlock} />
+        <ReportBody r={rr.data} range={range} trace={tr.ok ? tr.data : null} traceError={tr.ok ? null : tr.error} feed={feed} base={base} raw={raw} aliasesBlock={aliasesBlock} />
       )}
     </>
   );
@@ -196,7 +198,7 @@ function AliasesFold({ aliases, ambiguous, range, isAdmin, personId }: { aliases
   );
 }
 
-function ReportBody({ r, range, trace, traceError, feed, base, aliasesBlock }: { r: ActorReport; range: string; trace: ActorTrace | null; traceError: string | null; feed: FeedFilter; base: string; aliasesBlock: React.ReactNode }) {
+function ReportBody({ r, range, trace, traceError, feed, base, raw, aliasesBlock }: { r: ActorReport; range: string; trace: ActorTrace | null; traceError: string | null; feed: FeedFilter; base: string; raw: boolean; aliasesBlock: React.ReactNode }) {
   // «Сейчас» — момент сборки отчёта: чистый рендер, и время ленты сходится с окном.
   const now = tsMs(r.generated_at) ?? 0;
   const primary = primaryAlias(r.aliases);
@@ -271,7 +273,7 @@ function ReportBody({ r, range, trace, traceError, feed, base, aliasesBlock }: {
 
       {trace ? <ActorTraceView trace={trace} aliases={r.aliases} /> : (
         <Panel label="Сеансы" meta="недоступны">
-          <p className="text-sm text-muted-foreground">Не удалось построить сеансы: {traceError ?? "ошибка хранилища"}. Ниже — события по разделам.</p>
+          <p className="text-sm text-muted-foreground">Не удалось построить сеансы: {traceError ?? "ошибка хранилища"}. Ниже — последние события списком.</p>
         </Panel>
       )}
 
@@ -293,7 +295,7 @@ function ReportBody({ r, range, trace, traceError, feed, base, aliasesBlock }: {
         </Panel>
       )}
 
-      <Fold title="Охват и источники" meta={`${fmtNum(r.summary.events)} событий за ${RANGES[r.range.key].label} · ${formatTs(r.range.from, "datetime")} – ${formatTs(r.range.to, "datetime")} UTC`}>
+      <Fold title="Охват и источники" meta={`${r.missing.includes("сводка по классам") ? "число событий неизвестно" : `${fmtNum(r.summary.events)} событий`} за ${RANGES[r.range.key].label} · ${formatTs(r.range.from, "datetime")} – ${formatTs(r.range.to, "datetime")} UTC`}>
         <div className="grid gap-6 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
           <div className="min-w-0 overflow-x-auto">
             {r.sources.length === 0 ? <Empty>В периоде нет событий по алиасам.</Empty> : (
@@ -332,9 +334,14 @@ function ReportBody({ r, range, trace, traceError, feed, base, aliasesBlock }: {
 
       {aliasesBlock}
 
-      <Fold title="События списком" meta="по разделам и последние события" open={!trace}>
+      <Fold id="raw" title="События списком" meta={r.sections_skipped ? "последние события" : "по разделам и последние события"} open={!trace || raw}>
         <div className="space-y-6">
-          {SECTIONS.filter((s): s is Exclude<Section, "other"> => s !== "other").map((s) => (
+          {r.sections_skipped ? (
+            <p className="text-sm text-muted-foreground">
+              Выборки по разделам (входы, команды, сеть, приложения, изменения) — отдельные запросы к журналу, поэтому загружаются по запросу.{" "}
+              <Link href={`${base}?range=${range}&raw=1#raw`} className="text-[var(--ring)] hover:underline">Показать события по разделам</Link>
+            </p>
+          ) : SECTIONS.filter((s): s is Exclude<Section, "other"> => s !== "other").map((s) => (
             <SectionPanel key={s} section={s} items={r.sections[s]} limit={r.limit} />
           ))}
           <Panel

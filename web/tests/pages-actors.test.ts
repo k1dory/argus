@@ -84,10 +84,13 @@ function fullRoutes(): Route[] {
       { actor_name: "guest7", count: "12", first_ts: TS, last_ts: TS, sources: ["linux.auth", "vpn"] },
       { actor_name: "ivan.petrov", count: 9, first_ts: TS, last_ts: TS, sources: ["linux.auth"] },
     ] },
-    { when: (s) => s.includes("GROUP BY source_class"), rows: () => [{ source_class: "syslog", count: "7" }, { source_class: "netflow", count: 3 }] },
-    { when: (s) => s.includes("GROUP BY node"), rows: () => [{ node: "bastion", count: 4, first_ts: TS, last_ts: TS }] },
-    { when: (s) => s.includes("GROUP BY src_ip"), rows: () => [{ src_ip: "203.0.113.5", count: 2, first_ts: TS, last_ts: TS }] },
-    { when: (s) => s.includes("GROUP BY source, source_class"), rows: () => [{ source: "linux.auth", source_class: "syslog", count: 7, first_ts: TS, last_ts: TS }] },
+    // Сводка — один запрос (GROUP BY p): строка с k — часть сводки.
+    { when: (s) => s.includes("ARRAY JOIN [('class'"), rows: () => [
+      { k: "class", source_class: "syslog", count: "7" }, { k: "class", source_class: "netflow", count: 3 },
+      { k: "node", node: "bastion", count: 4, first_ts: TS, last_ts: TS },
+      { k: "ip", src_ip: "203.0.113.5", count: 2, first_ts: TS, last_ts: TS },
+      { k: "source", source: "linux.auth", source_class: "syslog", count: 7, first_ts: TS, last_ts: TS },
+    ] },
     { when: (s) => s.includes("incident_id AS id"), rows: () => [
       { id: "INC-7", level: "high", status: "new", rule_id: "ssh.bruteforce", rule_title: "Перебор SSH", created_s: "2026-10-29 09:30:00", actor_name: "ivan.petrov", first_s: "2026-10-29 09:00:00" },
       { id: "INC-8", level: "low", status: "weird", rule_id: "x", rule_title: "До алиаса", created_s: "2026-10-29 09:30:00", actor_name: "ivan.petrov", first_s: "2019-01-01 00:00:00" },
@@ -210,7 +213,7 @@ test("список: хранилище недоступно — панель «�
 
 test("паспорт: алиасы (действует / закрыт / на удержании / неоднозначно), сводка, разделы, инциденты по действию алиаса, таймлайн; аналитик без форм", async () => {
   await auth.createSession("analyst1", "analyst");
-  const text = await pageText(await actorPage.default(props({ id: "i.petrov" }, { range: "7d" })));
+  const text = await pageText(await actorPage.default(props({ id: "i.petrov" }, { range: "7d", raw: "1" })));
   assert.match(text, /Иван Петров i\.petrov/);
   assert.match(text, /человек · отдел platform · дежурный/);
   assert.match(text, /Алиасы · 4 неоднозначных 1 · на удержании 1/);
@@ -258,7 +261,7 @@ test("паспорт: длинный раздел показывает 50 стр
   section.rows = (params) => params.get("param_section") === "login"
     ? Array.from({ length: 60 }, (_, i) => logRow("auth.login", "success", { object: `section-entry-${String(i).padStart(3, "0")}` }))
     : original(params);
-  const text = await pageText(await actorPage.default(props({ id: "i.petrov" })));
+  const text = await pageText(await actorPage.default(props({ id: "i.petrov" }, { raw: "1" })));
   assert.match(text, /Входы · 60/);
   assert.match(text, /50 из 60.*Markdown.*API/, "ограничение страницы не выдаётся за полный результат");
   assert.match(text, /section-entry-049/, "последняя видимая строка присутствует");
@@ -279,12 +282,13 @@ test("паспорт: администратор видит формы — до�
 
 test("паспорт: часть запросов упала — «Часть данных временно недоступна», остальное показано; persona без алиасов — пустой паспорт", async () => {
   await auth.createSession("analyst1", "analyst");
-  for (const r of routes) if (r.when("SELECT node, count() AS count FROM events WHERE x GROUP BY node ORDER BY")) r.fail = true;
+  for (const r of routes) if (r.when("SELECT k FROM (SELECT ts FROM events) ARRAY JOIN [('class', '') AS p GROUP BY p")) r.fail = true;
   let text = await pageText(await actorPage.default(props({ id: "i.petrov" })));
   assert.match(text, /Часть данных временно недоступна/);
-  assert.match(text, /Не удалось загрузить: узлы/);
-  assert.match(text, /Узлы · адреса 0 · 1/);
-  assert.match(text, /10 событий за 7 дней/, "остальные разделы на месте");
+  assert.match(text, /Не удалось загрузить: сводка по классам, узлы, адреса, источники/, "сводка — один запрос: недоступна целиком");
+  assert.match(text, /Узлы · адреса 0 · 0/);
+  assert.match(text, /число событий неизвестно за 7 дней/, "не «0 событий»: ноль был бы ложью");
+  assert.match(text, /Последние события · 7/, "остальные разделы на месте");
 
   // Персона без алиасов: предикат событий — «0», и подмена ClickHouse на такие запросы ничего не возвращает.
   routes = fullRoutes().map((r) => ({ ...r, when: (s: string) => r.when(s) && !/ AND 0 /.test(s) }));
@@ -346,6 +350,27 @@ test("PR130: другой uid сохраняет подпись, даже есл
   const text = await pageText(await actorPage.default(props({ id: "i.petrov" })));
   assert.match(text, /Доступ к grafana/);
   assert.match(text, /как alice/, "uid Alice и uid alice — разные учётные записи");
+});
+
+test("паспорт: обычное открытие — 4 запроса к events (сводка одним проходом, таймлайн, 2 трассы), разделы — только по ?raw=1", async () => {
+  await auth.createSession("analyst1", "analyst");
+  const events = (from: number) => fetched.slice(from).filter((s) => /\bFROM events\b/.test(s));
+  let n = fetched.length;
+  let text = await pageText(await actorPage.default(props({ id: "i.petrov" }, { range: "7d" })));
+  const plain = events(n);
+  assert.equal(plain.filter((s) => s.includes("{section:String}")).length, 0, "выборки разделов не запрашиваются");
+  assert.equal(plain.filter((s) => s.includes("ARRAY JOIN [('class'")).length, 1, "сводка — один запрос");
+  assert.equal(plain.length, 4, plain.map((s) => s.slice(0, 80)).join("\n"));
+  assert.match(text, /Показать события по разделам/);
+  assert.doesNotMatch(text, /Входы · 1/);
+  assert.match(text, /10 событий за 7 дней/, "сводка из одного прохода — те же числа");
+  assert.match(text, /Узлы · адреса 1 · 1/);
+
+  n = fetched.length;
+  text = await pageText(await actorPage.default(props({ id: "i.petrov" }, { range: "7d", raw: "1" })));
+  assert.equal(events(n).filter((s) => s.includes("{section:String}")).length, 5, "по явной ссылке — пять выборок разделов");
+  assert.match(text, /Входы · 1/);
+  assert.doesNotMatch(text, /Показать события по разделам/);
 });
 
 /* ===== Резолв по алиасу ===== */
@@ -603,9 +628,9 @@ test("PR130: последняя активность включает более
       })],
     },
     {
-      when: (s) => s.includes("GROUP BY source, source_class"),
+      when: (s) => s.includes("ARRAY JOIN [('class'"),
       rows: () => [{
-        source: "ngfw", source_class: "ngfw", count: 1,
+        k: "source", source: "ngfw", source_class: "ngfw", count: 1,
         first_ts: later, last_ts: later,
       }],
     },
@@ -650,12 +675,12 @@ test("PR130: последняя активность сохраняется пр
   await auth.createSession("analyst1", "analyst");
   routes.unshift({
     when: (sql) => sql.includes("AS first_ok_ts")
-      || sql.includes("GROUP BY source, source_class"),
+      || sql.includes("ARRAY JOIN [('class'"),
     rows: () => [],
     fail: true,
   });
   const text = await pr130VisiblePassport();
-  assert.match(text, /Не удалось загрузить: источники/);
+  assert.match(text, /Не удалось загрузить: [^.]*источники/);
   assert.match(text, /Последние события · 7/);
   assert.doesNotMatch(text,
     /Последняя активность\s+—\s+в периоде нет событий/);
@@ -666,14 +691,14 @@ test("PR130: последняя активность остаётся видна
   await auth.createSession("analyst1", "analyst");
   routes.unshift({
     when: (sql) => sql.includes("AS first_ok_ts")
-      || sql.includes("GROUP BY source, source_class"),
+      || sql.includes("ARRAY JOIN [('class'"),
     rows: () => [],
     fail: true,
   });
 
   const text = await pr130VisiblePassport();
   assert.match(text, /Не удалось построить сеансы/);
-  assert.match(text, /Не удалось загрузить: источники/);
+  assert.match(text, /Не удалось загрузить: [^.]*источники/);
   assert.match(text, /Последние события · 7/, "таймлайн успешно загружен");
   assert.match(text, /Последняя активность\s+10-29 09:30\b/,
     "последнее событие таймлайна учитывается без источников и сеансов");

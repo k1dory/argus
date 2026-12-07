@@ -77,10 +77,13 @@ globalThis.fetch = (async (url: URL | string, init?: RequestInit) => {
   // Выборка раздела паспорта: SECTION_SQL = {section} — отвечаем тем же разбором, что classifyEvent.
   if (sql.includes("ORDER BY ts DESC") && p.has("param_section")) return rows(EVENTS.filter((e) => classifyEvent(String(e.action), String(e.outcome), String(e.source_class ?? "")) === p.get("param_section")));
   if (sql.includes("ORDER BY ts DESC")) return rows(EVENTS);
-  if (sql.includes("GROUP BY source_class ORDER BY")) return rows([{ source_class: "identity", count: "1" }, { source_class: "syslog", count: "1" }]);
-  if (sql.includes("GROUP BY node ORDER BY")) return rows([{ node: "web-01", count: "2", first_ts: "2026-10-24 10:00:00.000", last_ts: "2026-10-24 11:00:00.000" }]);
-  if (sql.includes("GROUP BY src_ip ORDER BY")) return rows([{ src_ip: "10.0.0.9", count: "1", first_ts: "2026-10-24 11:00:00.000", last_ts: "2026-10-24 11:00:00.000" }]);
-  if (sql.includes("GROUP BY source, source_class")) return rows([{ source: "idp.example", source_class: "identity", count: "1", first_ts: "2026-10-24 11:00:00.000", last_ts: "2026-10-24 11:00:00.000" }]);
+  // Сводка — один запрос (GROUP BY p): строка с k — часть сводки.
+  if (sql.includes("ARRAY JOIN [('class'")) return rows([
+    { k: "class", source_class: "identity", count: "1" }, { k: "class", source_class: "syslog", count: "1" },
+    { k: "node", node: "web-01", count: "2", first_ts: "2026-10-24 10:00:00.000", last_ts: "2026-10-24 11:00:00.000" },
+    { k: "ip", src_ip: "10.0.0.9", count: "1", first_ts: "2026-10-24 11:00:00.000", last_ts: "2026-10-24 11:00:00.000" },
+    { k: "source", source: "idp.example", source_class: "identity", count: "1", first_ts: "2026-10-24 11:00:00.000", last_ts: "2026-10-24 11:00:00.000" },
+  ]);
   if (sql.includes("FROM incidents_current WHERE (")) return rows([
     { id: "INC-7", level: "high", status: "new", rule_id: "a41c-cicd-007", rule_title: "CI job echoed a secret", created_s: "2026-10-12 04:02:00", actor_name: "project_7_bot", first_s: "2026-10-12 04:01:38.000" },
     { id: "INC-8", level: "medium", status: "new", rule_id: "r8", rule_title: "другой инцидент того же субъекта", created_s: "2026-10-15 00:00:00", actor_name: "project_7_bot", first_s: "2026-10-15 00:00:00.000" },
@@ -296,7 +299,7 @@ test("токен сессии разбора: только субъект сво
   assert.equal(tl.params.get("param_bn0"), "runner-07");
   assert.ok(tl.params.get("param_from")! >= "2026-09-12 04:01", `окно не раньше first_ts − 30 дней: ${tl.params.get("param_from")}`);
   // Привязка и окно — на все части отчёта, не только таймлайн.
-  for (const marker of ["GROUP BY source_class ORDER BY", "GROUP BY node ORDER BY", "GROUP BY src_ip ORDER BY", "GROUP BY source, source_class"]) {
+  for (const marker of ["ARRAY JOIN [('class'"]) {
     const q = calls.slice(from).find((c) => c.sql.includes(marker))!;
     assert.ok(q, marker);
     assert.match(q.sql, bound, `${marker}: привязка строк`);
