@@ -203,7 +203,7 @@ function ReportBody({ r, range, trace, traceError, feed, base, raw, aliasesBlock
   const now = tsMs(r.generated_at) ?? 0;
   const primary = primaryAlias(r.aliases);
   const feedItems = trace ? buildFeed(trace, { incidents: r.incidents, owner: ownerScope(r.aliases), primary: primary ?? undefined }) : [];
-  const feedHref = (f: FeedFilter) => `${base}?range=${range}${f === "all" ? "" : `&feed=${f}`}#activity`;
+  const feedHref = (f: FeedFilter) => `${base}?range=${range}${f === "all" ? "" : `&feed=${f}`}${raw ? "&raw=1" : ""}#activity`;
   const failedRows = feedItems.filter((i) => i.fails > 0).length;
   const fails = feedItems.reduce((n, i) => n + i.fails, 0);
   // Последнее событие всего периода (включая сеть), а не только последняя строка ленты:
@@ -339,7 +339,7 @@ function ReportBody({ r, range, trace, traceError, feed, base, raw, aliasesBlock
           {r.sections_skipped ? (
             <p className="text-sm text-muted-foreground">
               Выборки по разделам (входы, команды, сеть, приложения, изменения) — отдельные запросы к журналу, поэтому загружаются по запросу.{" "}
-              <Link href={`${base}?range=${range}&raw=1#raw`} className="text-[var(--ring)] hover:underline">Показать события по разделам</Link>
+              <Link href={`${base}?range=${range}${feed === "all" ? "" : `&feed=${feed}`}&raw=1#raw`} className="text-[var(--ring)] hover:underline">Показать события по разделам</Link>
             </p>
           ) : SECTIONS.filter((s): s is Exclude<Section, "other"> => s !== "other").map((s) => (
             <SectionPanel key={s} section={s} items={r.sections[s]} limit={r.limit} />
