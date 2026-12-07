@@ -42,7 +42,8 @@ for (const scenario of scenarios) {
         assert.equal(query.params.get("param_from"), toChParam(parseDtParam(expected.from)!), scenario.name);
         assert.equal(query.params.get("param_to"), toChParam(parseDtParam(expected.to!)!), scenario.name);
         assert.match(query.sql, /ts >= toDateTime\(\{from:String\}, 'UTC'\)/);
-        assert.match(query.sql, /ts <= toDateTime\(\{to:String\}, 'UTC'\)/);
+        // Конец включает всю свою секунду (PR #128: ссылка столбика = ровно корзина).
+        assert.match(query.sql, /ts < toDateTime\(\{to:String\}, 'UTC'\) \+ INTERVAL 1 SECOND/);
       } else {
         assert.equal(query.params.get("param_hours"), "720", "period=30d нельзя молча заменять на 24h");
         assert.match(query.sql, /ts >= now\(\) - INTERVAL \{hours:UInt32\} HOUR/);
