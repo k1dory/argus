@@ -1,5 +1,6 @@
 import "server-only";
 import { CH_ERROR_NAMES } from "./clickhouse-error-names";
+import { withDbSpan } from "./otel/db-span";
 
 // Серверный доступ к ClickHouse по HTTP-интерфейсу — тот же путь,
 // которым пишут shipper и policyd. Чтение — chQuery, единственная запись
@@ -188,7 +189,12 @@ function multipartBoundary(parts: string[]): string {
 }
 
 function chFetch(sql: string, params: Record<string, string | number>, settings: ChSettings, format: string | null): Promise<string> {
-  return chLimit(() => chFetchWithSlot(sql, params, settings, format));
+  // Спан охватывает и ожидание слота: очередь к ClickHouse — тоже часть задержки страницы.
+  return withDbSpan(sql, async (span) => {
+    const text = await chLimit(() => chFetchWithSlot(sql, params, settings, format));
+    span.setAttribute("db.response.returned_bytes", Buffer.byteLength(text, "utf8"));
+    return text;
+  });
 }
 
 async function chFetchWithSlot(sql: string, params: Record<string, string | number>, settings: ChSettings, format: string | null): Promise<string> {
