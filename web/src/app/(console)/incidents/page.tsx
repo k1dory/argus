@@ -281,7 +281,7 @@ function QueueTiles({ stats, withScans }: { stats: Stats; withScans: boolean }) 
       <StatTile label="Без ответственного" value={fmtNum(free.value)} href={`/incidents?queue=unassigned${scope}`} tone={free.value > 0 ? "warn" : undefined}
         sub={free.scanSub ?? "открытые, никто не взял"} />
       <StatTile label="Мои" value={fmtNum(mine.value)} href={`/incidents?queue=mine${scope}`} tone={mine.value > 0 ? "info" : undefined}
-        sub="открытые, где я ответственный" />
+        sub={mine.scanSub ?? "открытые, где я ответственный"} />
     </div>
   );
 }

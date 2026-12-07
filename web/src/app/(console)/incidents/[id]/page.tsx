@@ -106,17 +106,15 @@ export default async function IncidentPage({ params }: PageProps<"/incidents/[id
   const takenAt = fr.ok ? firstResponse : [...changes].filter((c) => c.kind === "take").sort((a, b) => a.revision - b.revision)[0]?.changed_at ?? null;
   const reaction = !hr.ok && !fr.ok ? null : reactionView(inc, takenAt, now, (d) => `${formatWhen(d, now)} UTC`);
   const action = nextAction(inc, session.user, canEdit);
-  // Журнал вокруг инцидента: время цепочки с запасом в 5 минут и ключ группировки.
-  // actor_name инцидента — значение group_by правила (логин, src.ip, узел…), а не
-  // обязательно actor_name событий; inc.node — лишь первый узел (сканер по
-  // нескольким хостам). Поэтому ключ ищется свободным текстом по всем полям
-  // события (субъект, адреса, узел), без actor: и без host:. Узел — только если
-  // ключа нет.
+  // Журнал вокруг инцидента: окно цепочки ±5 минут и источник (если он один).
+  // Ни субъект, ни узел, ни ключ группировки не сужают выборку: actor_name инцидента —
+  // первый непустой субъект или значение group_by, inc.node — лишь первый узел, а
+  // группировка правила (по адресу, узлу, логину) в строке инцидента не хранится.
+  // Любой из них отсекал бы часть событий того же инцидента; шире — безопаснее.
   const firstMs = toDate(inc.first_ts)?.getTime();
   const lastMs = toDate(inc.last_ts)?.getTime() ?? firstMs;
   const journal = new URLSearchParams();
-  if (inc.actor_name) journal.set("q", `"${inc.actor_name.replace(/"/g, "")}"`);
-  else if (inc.node) journal.set("host", inc.node);
+  if (inc.sources.length === 1) journal.set("source", inc.sources[0]);
   if (firstMs !== undefined && lastMs !== undefined) {
     journal.set("from", toDtParam(firstMs - 5 * 60_000));
     journal.set("to", toDtParam(lastMs + 5 * 60_000));

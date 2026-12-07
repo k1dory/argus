@@ -63,7 +63,8 @@ test("PR132: rule count link reaches both SQL queries as an exact rule filter", 
     searchParams: Promise.resolve(Object.fromEntries(target.searchParams)),
   });
   const listQueries = sent.filter(({ sql }) =>
-    /^SELECT \* FROM incidents_current\b/.test(sql) || /^SELECT count\(\) AS c FROM /.test(sql));
+    // Список очереди добавляет столбец taken (PR129: просрочка по истории take).
+    /^SELECT \*(?:, toUInt8\([\s\S]*?\) AS taken)? FROM incidents_current\b/.test(sql) || /^SELECT count\(\) AS c FROM /.test(sql));
   assert.equal(listQueries.length, 2, "exercise the real list and count queries");
   for (const query of listQueries) {
     const exactRule = /\brule_id\s*=\s*\{(\w+):String\}/.exec(query.sql);

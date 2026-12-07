@@ -309,11 +309,11 @@ test("карточка C3: пустая цепочка без «· 1», ATT&CK �
   assert.doesNotMatch(text, /\bcritical\b/, "уровень по-русски и в досье");
   assert.match(text, /Взять в работу/, "одно главное действие — взять в работу");
   const markup = html(await incident.default(props({ id: "INC-7" })) as React.ReactElement, "/incidents/INC-7");
-  assert.match(markup, /href="\/events\?q=%22203\.0\.113\.5%22&amp;from=2026-10-29T05%3A55&amp;to=2026-10-29T06%3A05"/, "ссылка в журнал: ключ группировки свободным текстом и время, без actor: и host:");
-  // Без ключа группировки — узел.
-  mocks.queries.incidentGet = async () => incidentRow({ level: "critical", created_at: old, first_ts: old, last_ts: old, chain: [], actor_name: "" });
-  const noKey = html(await incident.default(props({ id: "INC-7" })) as React.ReactElement, "/incidents/INC-7");
-  assert.match(noKey, /href="\/events\?host=bastion&amp;from=/);
+  assert.match(markup, /href="\/events\?source=linux\.auth&amp;from=2026-10-29T05%3A55&amp;to=2026-10-29T06%3A05"/, "ссылка в журнал: источник и время, без субъекта и узла — они не описывают весь инцидент");
+  // Несколько источников — только время.
+  mocks.queries.incidentGet = async () => incidentRow({ level: "critical", created_at: old, first_ts: old, last_ts: old, chain: [], sources: ["linux.auth", "wazuh.agents"] });
+  const many = html(await incident.default(props({ id: "INC-7" })) as React.ReactElement, "/incidents/INC-7");
+  assert.match(many, /href="\/events\?from=2026-10-29T05%3A55&amp;to=2026-10-29T06%3A05"/);
 
   // В работе без записи take: не «реакции не было», а честное «время взятия не записано».
   mocks.queries.incidentGet = async () => incidentRow({ level: "critical", created_at: old, status: "in_progress", owner: "analyst1" });
