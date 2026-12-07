@@ -270,12 +270,18 @@ test("dash-panels: pivot по series-колонке и по числовым к�
   assert.match(html(h(dash.BarPanel, { panel: { ...p, type: "bar", title: "" }, data: { columns: ["name", "n"], rows: [{ name: "a", n: 2 }], ms: 0 } })), /aria-label="столбцы"/);
   const err = html(h(dash.PanelBody, { panel: p, data: { columns: [], rows: [], ms: 0, error: "код 60: нет таблицы", errorDetail: "Code: 60. DB::Exception: …" }, longRange: false }));
   assert.match(err, /role="alert"/);
-  assert.match(stripTags(err), /код 60: нет таблицы полный ответ ClickHouse Code: 60/);
+  assert.match(stripTags(err), /код 60: нет таблицы Полный ответ хранилища Code: 60/);
   assert.match(text(h(dash.PanelBody, { panel: { ...p, type: "table" }, data: { columns: [], rows: [], ms: 0 }, longRange: false })), /нет данных/);
-  const grid = html(h(dash.DashboardGrid, { panels: [p, { ...p, id: "p2", type: "stat", title: "" }], data: { p1: { ...d, cached: true, truncated: true } }, longRange: false }));
+  const grid = html(h(dash.DashboardGrid, { panels: [p, { ...p, id: "p2", type: "stat", title: "" }], data: { p1: { ...d, cached: true, truncated: true } }, longRange: false, showType: true }));
   assert.match(stripTags(grid), /Ряд ряд · 3 мс · кэш · обрезано/);
   assert.match(stripTags(grid), /p2 число · 0 мс нет данных за период/, "панель без данных и без title — по id");
   assert.match(grid, /--dash-h:240px/);
+  // Читателю тип панели не нужен; общая ошибка доски сворачивает панели.
+  const reader = stripTags(html(h(dash.DashboardGrid, { panels: [p], data: { p1: d }, longRange: false })));
+  assert.match(reader, /Ряд 3 мс/);
+  const collapsed = html(h(dash.DashboardGrid, { panels: [p], data: { p1: { columns: [], rows: [], ms: 0, error: "x" } }, longRange: false, collapsed: true }));
+  assert.match(stripTags(collapsed), /Ряд ошибка Нет данных — см\. сообщение выше/);
+  assert.match(collapsed, /--dash-h:96px/);
 });
 
 test("charts: серии по серьёзности, топ правил и тактик — SVG с aria-label", () => {
@@ -361,7 +367,17 @@ test("journal: гистограмма с подписями и ссылками 
   assert.match(stripTags(fb), /gone\.src/, "выбранный источник показан, даже если его нет в окне");
   assert.match(fb, /value="5763"/);
   assert.match(fb, /value="2026-10-29T00:00"/);
-  assert.match(stripTags(html(h(alertsFilters.AlertsFilters, { agents: ["web-01"] }), "/wazuh/alerts", "level=10&agent=web-01&q=ssh")), /Описание правила Агент Найти/);
+  // Алерты: описание и агент — в той же форме RangeFilters, одна кнопка «Применить» (поля не теряются).
+  const af = html(
+    h(rangeFilters.RangeFilters, { time: true, fields: [], extra: h(alertsFilters.AlertsExtraFields, { agents: ["web-01"] }), extraKeys: ["q", "agent"] }),
+    "/wazuh/alerts",
+    "level=10&agent=web-01&q=ssh",
+  );
+  assert.equal((af.match(/<form/g) ?? []).length, 1, "одна форма фильтров");
+  assert.match(af, /name="q"[^>]*value="ssh"|value="ssh"[^>]*name="q"/, "описание из URL — в поле формы");
+  assert.match(stripTags(af), /Описание правила/);
+  assert.match(stripTags(af), /Применить/);
+  assert.doesNotMatch(stripTags(af), /Найти|Enter — применить/, "второй кнопки отправки нет");
 });
 
 /* ===== Формы действий (SSR без обработчиков) ===== */
@@ -448,7 +464,7 @@ test("прочие формы: пользователи, режим реагир
   const pw = html(h(passwordForm.PasswordForm, { force: true }));
   assert.match(pw, /type="password"/);
   assert.match(stripTags(pw), /Сменить пароль/);
-  assert.match(stripTags(html(h(totpForm.TotpControls, { enabled: false, user: "u" }))), /Сгенерировать секрет/);
+  assert.match(stripTags(html(h(totpForm.TotpControls, { enabled: false, user: "u" }))), /Включить 2FA/);
   assert.match(stripTags(html(h(totpForm.TotpControls, { enabled: true, user: "u" }))), /Отключить|выключить/i);
   assert.match(stripTags(html(h(manageForms.AgentGroupAdd, { agentId: "001", groups: ["web", "db"] }))), /web|группу|Добавить/i);
   assert.match(stripTags(html(h(manageForms.GroupCreateForm, {}))), /Создать|группа/i);
