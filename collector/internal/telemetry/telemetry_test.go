@@ -425,3 +425,44 @@ func TestCollectorHost(t *testing.T) {
 		t.Errorf("CollectorHost = %q", got)
 	}
 }
+
+// tracestate вызывающего не попадает в спаны.
+func TestRemoteTraceStateDropped(t *testing.T) {
+	exp := record(t)
+	h := Handler(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), ServerOptions{Propagate: true})
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Header.Set("traceparent", "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01")
+	req.Header.Set("tracestate", "vendor=user-ivan-petrov")
+	h.ServeHTTP(httptest.NewRecorder(), req)
+	spans := exp.GetSpans()
+	if len(spans) != 1 || spans[0].SpanContext.TraceState().Len() != 0 {
+		t.Fatalf("tracestate в спане: %v", spans[0].SpanContext.TraceState())
+	}
+}
+
+// Отброшенная сэмплером трасса: спана нет, но своему сервису уходит
+// traceparent с sampled=0; третьей стороне — ничего.
+func TestTransportPropagatesUnsampled(t *testing.T) {
+	exp := tracetest.NewInMemoryExporter()
+	Install(sdktrace.NewTracerProvider(sdktrace.WithSyncer(exp), sdktrace.WithSampler(Sampler(0, []byte("k")))))
+	t.Cleanup(func() { Install(nil) })
+	var got []string
+	base := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		got = append(got, r.Header.Get("traceparent"))
+		return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
+	})
+	ctx, span := Span(context.Background(), "dropped")
+	defer span.End()
+	for _, peer := range []bool{true, false} {
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://web:3000/api/x", nil)
+		if _, err := Transport(base, peer).RoundTrip(req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !strings.HasSuffix(got[0], "-00") || got[1] != "" {
+		t.Errorf("traceparent: свой %q, третья сторона %q", got[0], got[1])
+	}
+	if n := len(exp.GetSpans()); n != 0 {
+		t.Errorf("спанов %d", n)
+	}
+}

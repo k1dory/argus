@@ -158,7 +158,16 @@ type transport struct {
 }
 
 func (t *transport) RoundTrip(r *http.Request) (*http.Response, error) {
-	if !Joined(r.Context()) {
+	if !on.Load() || !trace.SpanContextFromContext(r.Context()).IsValid() {
+		return t.base.RoundTrip(r)
+	}
+	if !trace.SpanFromContext(r.Context()).IsRecording() {
+		// Трасса отброшена сэмплером: спана нет, но своему сервису решение
+		// (sampled=0) передаётся — иначе он начал бы свою записываемую трассу.
+		if t.peer {
+			r = r.Clone(r.Context())
+			otel.GetTextMapPropagator().Inject(r.Context(), propagation.HeaderCarrier(r.Header))
+		}
 		return t.base.RoundTrip(r)
 	}
 	m := Method(r.Method)

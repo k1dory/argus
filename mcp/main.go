@@ -515,7 +515,7 @@ func main() {
 	if err != nil {
 		log.Printf("трассировка не включена: %v", err)
 	}
-	defer func() { _ = stopTracing(context.Background()) }()
+	defer flushTracing(stopTracing)
 	if *httpAddr != "" {
 		// SDK не проверяет ни Authorization, ни Origin: без этого любой сайт через
 		// DNS rebinding к 127.0.0.1 или любой контейнер в сети читал бы SIEM под
@@ -546,10 +546,13 @@ func main() {
 		inner := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, nil)
 		// Серверный спан снаружи guard: отказы 401/403/429 тоже видны. Клиенты MCP —
 		// внешние: их traceparent не принимается.
-		h := telemetry.Handler(guard(inner, bearers, origins, newLimiter(rate, time.Minute)), telemetry.ServerOptions{})
+		h := telemetry.Handler(requestSpanHeader(guard(inner, bearers, origins, newLimiter(rate, time.Minute))), telemetry.ServerOptions{})
 		srv := &http.Server{Addr: *httpAddr, Handler: h, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 5 * time.Minute, IdleTimeout: 2 * time.Minute}
 		log.Printf("argus-mcp %s: Streamable HTTP на %s → %s (bearer обязателен, профиль по умолчанию %s, токенов triage: %d)", version, *httpAddr, base, ps.def.name, len(bearers)-1)
-		log.Fatal(srv.ListenAndServe())
+		if err := serveUntilSignal(srv); err != nil {
+			log.Fatal(err)
+		}
+		return
 	}
 	if err := server.Run(ctx, &mcp.StdioTransport{}); err != nil {
 		log.Fatal(err)

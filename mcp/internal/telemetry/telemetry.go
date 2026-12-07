@@ -220,7 +220,9 @@ func (k keyedRatio) ShouldSample(p sdktrace.SamplingParameters) sdktrace.Samplin
 	if keep {
 		d = sdktrace.RecordAndSample
 	}
-	return sdktrace.SamplingResult{Decision: d, Tracestate: trace.SpanContextFromContext(p.ParentContext).TraceState()}
+	// tracestate вызывающего не наследуется: в нём бывают чужие идентификаторы,
+	// а экспортёр пишет его в спан как есть.
+	return sdktrace.SamplingResult{Decision: d}
 }
 
 func (k keyedRatio) Description() string { return fmt.Sprintf("ArgusKeyedTraceIDRatio{%g}", k.ratio) }

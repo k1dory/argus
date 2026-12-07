@@ -103,3 +103,68 @@ func TestToolCallSpanPropagatesToConsole(t *testing.T) {
 		}
 	}
 }
+
+// spoofHeader — клиент пытается подсунуть родителя через внутренний заголовок.
+type spoofHeader struct{ base http.RoundTripper }
+
+func (s spoofHeader) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	r.Header.Set(spanHeader, "00-11111111111111111111111111111111-2222222222222222-01")
+	return s.base.RoundTrip(r)
+}
+
+// Stateful Streamable HTTP: спан инструмента — под серверным спаном своего
+// POST, а не запроса инициализации сессии; подложенный клиентом заголовок не действует.
+func TestToolSpanParentIsCurrentHTTPRequest(t *testing.T) {
+	exp := tracetest.NewInMemoryExporter()
+	telemetry.Install(sdktrace.NewTracerProvider(sdktrace.WithSyncer(exp)))
+	t.Cleanup(func() { telemetry.Install(nil) })
+	con := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"rows":[],"total":0}`))
+	}))
+	defer con.Close()
+	ps, err := newProfiles("full", []byte("pseudonym-key-for-tests-0123456789"), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := newServer(&client{base: con.URL, token: "api-token", http: &http.Client{Transport: telemetry.Transport(nil, true)}}, ps)
+	inner := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, nil)
+	srv := httptest.NewServer(telemetry.Handler(requestSpanHeader(inner), telemetry.ServerOptions{}))
+	defer srv.Close()
+	ctx := context.Background()
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "test"}, nil).Connect(ctx, &mcp.StreamableClientTransport{
+		Endpoint: srv.URL, HTTPClient: &http.Client{Transport: spoofHeader{http.DefaultTransport}}, DisableStandaloneSSE: true}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+	for i := 0; i < 2; i++ {
+		if _, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "sources_health"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	spans := exp.GetSpans()
+	byID := map[string]tracetest.SpanStub{}
+	for _, s := range spans {
+		byID[s.SpanContext.SpanID().String()] = s
+		if s.SpanContext.TraceID().String() == "11111111111111111111111111111111" {
+			t.Errorf("спан %q в трассе, подложенной клиентом", s.Name)
+		}
+	}
+	traces := map[string]bool{}
+	tools := 0
+	for _, s := range spans {
+		if s.Name != "mcp.tool sources_health" {
+			continue
+		}
+		tools++
+		p, ok := byID[s.Parent.SpanID().String()]
+		if !ok || p.Name != "POST" {
+			t.Errorf("родитель спана инструмента — %q, ожидался серверный спан POST", p.Name)
+		}
+		traces[s.SpanContext.TraceID().String()] = true
+	}
+	if tools != 2 || len(traces) != 2 {
+		t.Errorf("спанов инструмента %d в %d трассах, ожидалось 2 в 2 (каждый POST — своя трасса)", tools, len(traces))
+	}
+}
