@@ -35,7 +35,7 @@ func TestPR113LifecycleKeepsStartOfLongRunningEngine(t *testing.T) {
 	) ENGINE = MergeTree ORDER BY ts TTL toDateTime(ts) + INTERVAL 180 DAY`, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	for _, days := range []int{1, 31} {
+	for _, days := range []int{1, 31, 100} {
 		node := fmt.Sprintf("fixture-engine-%d", days)
 		if _, err := c.do(ctx, `INSERT INTO events
 			SELECT now() - toIntervalDay({age:UInt32}), 'argus.system', 'telemetry',
