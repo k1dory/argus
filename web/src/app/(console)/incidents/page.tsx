@@ -58,11 +58,14 @@ export default async function IncidentsPage({ searchParams }: PageProps<"/incide
   const status = isIncidentStatus(params.status) ? params.status : undefined;
   const level = typeof params.level === "string" && LEVELS.includes(params.level) ? params.level : undefined;
   const q = typeof params.q === "string" ? params.q.trim().slice(0, 200) : undefined;
+  // rule — точный ID правила (ссылка со счётчика на странице правил); q — поиск подстроки.
+  const rule = typeof params.rule === "string" && params.rule.trim() ? params.rule.trim().slice(0, 200) : undefined;
   const page = clampPage(params.page);
   const queue = params.queue === "open" || params.queue === "mine" || params.queue === "unassigned" || params.queue === "overdue" ? params.queue : undefined;
   // Сканы снаружи (правила inbound-scan) по умолчанию свёрнуты по подсети источника;
   // scans=list — показать их в очереди по одному, как раньше.
-  const scansList = params.scans === "list";
+  // С фильтром по правилу сканы не сворачиваются: список должен совпасть со счётчиком правила.
+  const scansList = params.scans === "list" || Boolean(rule);
   const subnet = typeof params.subnet === "string" && isSubnetKey(params.subnet) ? params.subnet : undefined;
   const gpage = clampPage(params.gpage);
   const spage = clampPage(params.spage);
@@ -77,7 +80,7 @@ export default async function IncidentsPage({ searchParams }: PageProps<"/incide
     // Ссылки листания (page/gpage/spage, раскрытие подсети) сохраняют страницы групп; смена
     // фильтра (статус, уровень, очередь, вид сканов) начинает все списки с первой страницы.
     const paging = Object.keys(patch).every((k) => k === "page" || k === "gpage" || k === "spage" || k === "subnet");
-    const next = { status, level, q, queue, scans: scansList ? "list" : undefined, subnet,
+    const next = { status, level, q, rule, queue, scans: scansList && !rule ? "list" : undefined, subnet,
       gpage: paging && gpage > 1 ? String(gpage) : undefined, spage: paging && spage > 1 ? String(spage) : undefined, ...Object.fromEntries(new URLSearchParams(rangeQs)),
       page: undefined as string | undefined, ...patch };
     for (const [k, v] of Object.entries(next)) if (v) qs.set(k, v);
@@ -86,10 +89,10 @@ export default async function IncidentsPage({ searchParams }: PageProps<"/incide
   };
 
   const r = await safeQuery(async () => {
-    const [list, stats] = await Promise.all([incidentsList({ status, level, q, page, queue, user: session.user, groupScans: !scansList, ranges }), incidentStats()]);
+    const [list, stats] = await Promise.all([incidentsList({ status, level, q, rule, page, queue, user: session.user, groupScans: !scansList, ranges }), incidentStats()]);
     return { list, stats };
   });
-  const filter = { status, level, q, queue, user: session.user, ranges } as const;
+  const filter = { status, level, q, rule, queue, user: session.user, ranges } as const;
   // Группы и раскрытая подсеть — отдельно: их недоступность не мешает очереди.
   const groups = r.ok && !scansList ? await safeQuery(() => scanGroups({ ...filter, page: gpage }, GROUPS_PAGE)) : null;
   const expanded = r.ok && !scansList && subnet ? await safeQuery(async () => {
@@ -221,7 +224,7 @@ export default async function IncidentsPage({ searchParams }: PageProps<"/incide
               </div>)}
             </Panel>
           )}
-          {scansList && <p className="text-xs text-muted-foreground">Сканы снаружи показаны в очереди по одному · <Link href={href({ scans: undefined })} className="text-[var(--ring)] hover:underline">свернуть по подсетям</Link></p>}
+          {scansList && !rule && <p className="text-xs text-muted-foreground">Сканы снаружи показаны в очереди по одному · <Link href={href({ scans: undefined })} className="text-[var(--ring)] hover:underline">свернуть по подсетям</Link></p>}
 
           <Panel label={`Очередь · ${fmtNum(r.data.list.total)} инцидентов`} meta={`страница ${r.data.list.page} из ${Math.max(1, Math.ceil(r.data.list.total / r.data.list.pageSize))}`}>
             {verdicts && !verdicts.ok && (
@@ -233,7 +236,8 @@ export default async function IncidentsPage({ searchParams }: PageProps<"/incide
               {status && <input type="hidden" name="status" value={status} />}
               {level && <input type="hidden" name="level" value={level} />}
               {queue && <input type="hidden" name="queue" value={queue} />}
-              {scansList && <input type="hidden" name="scans" value="list" />}
+              {rule && <input type="hidden" name="rule" value={rule} />}
+              {scansList && !rule && <input type="hidden" name="scans" value="list" />}
               {[...new URLSearchParams(rangeQs)].map(([k, v]) => <input key={k} type="hidden" name={k} value={v} />)}
               <div className="w-full space-y-1 sm:w-96">
                 <Label htmlFor="inc-q" className="c-label">Поиск</Label>
@@ -242,6 +246,12 @@ export default async function IncidentsPage({ searchParams }: PageProps<"/incide
               <Button type="submit" variant="secondary" className="min-h-10">Найти</Button>
               {q && (
                 <Button asChild variant="ghost" className="min-h-10"><Link href={href({ q: undefined })}>сбросить</Link></Button>
+              )}
+              {rule && (
+                <span className="flex min-h-10 items-center gap-2 rounded-md border border-border px-3 text-sm">
+                  Правило <span className="font-mono">{rule}</span>
+                  <Link href={href({ rule: undefined })} className="text-muted-foreground underline underline-offset-4 hover:text-foreground">сбросить</Link>
+                </span>
               )}
             </form>
             <div className="mb-3 flex flex-wrap items-center gap-2" role="group" aria-label="Очередь работы">
