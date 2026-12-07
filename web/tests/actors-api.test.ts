@@ -5,6 +5,7 @@
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { summaryRows } from "./_summary-mock";
 import { installNextMocks, loadAuth } from "./_next-mock";
 import { classifyEvent } from "../src/lib/shared/actors";
 
@@ -78,12 +79,12 @@ globalThis.fetch = (async (url: URL | string, init?: RequestInit) => {
   if (sql.includes("ORDER BY ts DESC") && p.has("param_section")) return rows(EVENTS.filter((e) => classifyEvent(String(e.action), String(e.outcome), String(e.source_class ?? "")) === p.get("param_section")));
   if (sql.includes("ORDER BY ts DESC")) return rows(EVENTS);
   // Сводка — один запрос (GROUP BY p): строка с k — часть сводки.
-  if (sql.includes("ARRAY JOIN [('class'")) return rows([
+  if (sql.includes("ARRAY JOIN [('class'")) return rows(summaryRows([
     { k: "class", source_class: "identity", count: "1" }, { k: "class", source_class: "syslog", count: "1" },
     { k: "node", node: "web-01", count: "2", first_ts: "2026-10-24 10:00:00.000", last_ts: "2026-10-24 11:00:00.000" },
     { k: "ip", src_ip: "10.0.0.9", count: "1", first_ts: "2026-10-24 11:00:00.000", last_ts: "2026-10-24 11:00:00.000" },
     { k: "source", source: "idp.example", source_class: "identity", count: "1", first_ts: "2026-10-24 11:00:00.000", last_ts: "2026-10-24 11:00:00.000" },
-  ]);
+  ]));
   if (sql.includes("FROM incidents_current WHERE (")) return rows([
     { id: "INC-7", level: "high", status: "new", rule_id: "a41c-cicd-007", rule_title: "CI job echoed a secret", created_s: "2026-10-12 04:02:00", actor_name: "project_7_bot", first_s: "2026-10-12 04:01:38.000" },
     { id: "INC-8", level: "medium", status: "new", rule_id: "r8", rule_title: "другой инцидент того же субъекта", created_s: "2026-10-15 00:00:00", actor_name: "project_7_bot", first_s: "2026-10-15 00:00:00.000" },

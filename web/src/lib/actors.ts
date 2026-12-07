@@ -394,32 +394,37 @@ const SUMMARY_LIMITS = { node: 50, ip: 50, source: 100 } as const;
  * пустых, источники — топ-100; порядок — по убыванию числа событий (при
  * равенстве — по ключу, чтобы срез был стабильным).
  * Каждая строка размножается ARRAY JOIN в четыре ключа (класс, узел, адрес,
- * источник+класс) и агрегируется одним GROUP BY: чтение одно. GROUPING SETS
+ * источник+класс) и агрегируется одним GROUP BY: чтение одно. Топ-N частей —
+ * groupArraySorted(N) (частичная сортировка с ограниченной памятью), а не
+ * row_number() по всем группам: оконная сортировка в 24.8 идёт без limit. GROUPING SETS
  * не взят: на 24.8 раз из нескольких прогонов grouping() терял класс в сводке.
  */
 export async function summaryAggregates(where: string, params: Record<string, string | number>): Promise<SummaryAggregates> {
-  type Row = { k: "class" | "node" | "ip" | "source"; source: string; source_class: string; node: string; src_ip: string; count: string | number; first_ts: string; last_ts: string };
+  // Кортеж части: (−count, ключи…) — по нему groupArraySorted берёт топ-N без полной сортировки.
+  type Part = [neg: string | number, source_class: string, node: string, src_ip: string, source: string, count: string | number, first_ts: string, last_ts: string];
+  type Row = { c: Part[]; n: Part[]; i: Part[]; s: Part[] };
   const rows = await chQuery<Row>(
-    `SELECT k, source, source_class, node, src_ip, count, first_ts, last_ts FROM (
-       SELECT *, row_number() OVER (PARTITION BY k ORDER BY count DESC, source_class, node, src_ip, source) AS rn FROM (
-         SELECT p.1 AS k, p.2 AS source, p.3 AS source_class, p.4 AS node, p.5 AS src_ip, count() AS count,
-                toString(min(e_ts)) AS first_ts, toString(max(e_ts)) AS last_ts
-         FROM (SELECT ts AS e_ts, source AS e_src, source_class AS e_cls, node AS e_node, src_ip AS e_ip FROM events WHERE ${where})
-         ARRAY JOIN [('class', '', e_cls, '', ''), ('node', '', '', e_node, ''), ('ip', '', '', '', e_ip), ('source', e_src, e_cls, '', '')] AS p
-         GROUP BY p
-       ) WHERE NOT (k = 'node' AND node = '') AND NOT (k = 'ip' AND src_ip = '')
-     ) WHERE k = 'class' OR (k = 'node' AND rn <= ${SUMMARY_LIMITS.node}) OR (k = 'ip' AND rn <= ${SUMMARY_LIMITS.ip}) OR (k = 'source' AND rn <= ${SUMMARY_LIMITS.source})
-     ORDER BY k, rn`,
+    `SELECT groupArrayIf(r, k = 'class') AS c,
+            groupArraySortedIf(${SUMMARY_LIMITS.node})(r, k = 'node' AND node != '') AS n,
+            groupArraySortedIf(${SUMMARY_LIMITS.ip})(r, k = 'ip' AND src_ip != '') AS i,
+            groupArraySortedIf(${SUMMARY_LIMITS.source})(r, k = 'source') AS s
+     FROM (
+       SELECT p.1 AS k, p.2 AS source, p.3 AS source_class, p.4 AS node, p.5 AS src_ip,
+              tuple(-toInt64(count()), source_class, node, src_ip, source, count(), toString(min(e_ts)), toString(max(e_ts))) AS r
+       FROM (SELECT ts AS e_ts, source AS e_src, source_class AS e_cls, node AS e_node, src_ip AS e_ip FROM events WHERE ${where})
+       ARRAY JOIN [('class', '', e_cls, '', ''), ('node', '', '', e_node, ''), ('ip', '', '', '', e_ip), ('source', e_src, e_cls, '', '')] AS p
+       GROUP BY p
+     )`,
     params,
   );
-  const out: SummaryAggregates = { classes: [], nodes: [], ips: [], sources: [] };
-  for (const r of rows) {
-    const count = Number(r.count);
-    if (r.k === "class") out.classes.push({ source_class: r.source_class, count });
-    else if (r.k === "node") out.nodes.push({ node: r.node, count, first_ts: r.first_ts, last_ts: r.last_ts });
-    else if (r.k === "ip") out.ips.push({ src_ip: r.src_ip, count, first_ts: r.first_ts, last_ts: r.last_ts });
-    else out.sources.push({ source: r.source, source_class: r.source_class, count, first_ts: r.first_ts, last_ts: r.last_ts });
-  }
+  const row = rows[0] ?? { c: [], n: [], i: [], s: [] };
+  const byCount = (a: Part, b: Part) => Number(a[0]) - Number(b[0]) || (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0);
+  const out: SummaryAggregates = {
+    classes: [...row.c].sort(byCount).map((r) => ({ source_class: r[1], count: Number(r[5]) })),
+    nodes: row.n.map((r) => ({ node: r[2], count: Number(r[5]), first_ts: r[6], last_ts: r[7] })),
+    ips: row.i.map((r) => ({ src_ip: r[3], count: Number(r[5]), first_ts: r[6], last_ts: r[7] })),
+    sources: row.s.map((r) => ({ source: r[4], source_class: r[1], count: Number(r[5]), first_ts: r[6], last_ts: r[7] })),
+  };
   return out;
 }
 

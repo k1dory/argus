@@ -10,6 +10,7 @@ import fs from "node:fs";
 import { installNextMocks, isRedirect, loadAuth } from "./_next-mock";
 import type React from "react";
 import { html, pageText, stripTags } from "./_render";
+import { summaryRows } from "./_summary-mock";
 import { TRACE_ROWS_MAX, type TraceRow } from "../src/lib/shared/actor-trace";
 
 const auth = loadAuth();
@@ -85,12 +86,12 @@ function fullRoutes(): Route[] {
       { actor_name: "ivan.petrov", count: 9, first_ts: TS, last_ts: TS, sources: ["linux.auth"] },
     ] },
     // Сводка — один запрос (GROUP BY p): строка с k — часть сводки.
-    { when: (s) => s.includes("ARRAY JOIN [('class'"), rows: () => [
+    { when: (s) => s.includes("ARRAY JOIN [('class'"), rows: () => summaryRows([
       { k: "class", source_class: "syslog", count: "7" }, { k: "class", source_class: "netflow", count: 3 },
       { k: "node", node: "bastion", count: 4, first_ts: TS, last_ts: TS },
       { k: "ip", src_ip: "203.0.113.5", count: 2, first_ts: TS, last_ts: TS },
       { k: "source", source: "linux.auth", source_class: "syslog", count: 7, first_ts: TS, last_ts: TS },
-    ] },
+    ]) },
     { when: (s) => s.includes("incident_id AS id"), rows: () => [
       { id: "INC-7", level: "high", status: "new", rule_id: "ssh.bruteforce", rule_title: "Перебор SSH", created_s: "2026-10-29 09:30:00", actor_name: "ivan.petrov", first_s: "2026-10-29 09:00:00" },
       { id: "INC-8", level: "low", status: "weird", rule_id: "x", rule_title: "До алиаса", created_s: "2026-10-29 09:30:00", actor_name: "ivan.petrov", first_s: "2019-01-01 00:00:00" },
@@ -629,10 +630,10 @@ test("PR130: последняя активность включает более
     },
     {
       when: (s) => s.includes("ARRAY JOIN [('class'"),
-      rows: () => [{
+      rows: () => summaryRows([{
         k: "source", source: "ngfw", source_class: "ngfw", count: 1,
         first_ts: later, last_ts: later,
-      }],
+      }]),
     },
   );
   assert.match(await pr130VisiblePassport(),
