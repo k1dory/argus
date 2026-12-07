@@ -514,3 +514,25 @@ test("PR131: вкладка сохраняет окно с одним to без 
   assert.deepEqual(windows[1], windows[0],
     "смена вкладки не должна расширять окно с суток до семи дней");
 });
+
+test("PR131: плитка риска открывает посчитанных персон", async () => {
+  await auth.createSession("analyst1", "analyst");
+  const tree = await actorsPage.default(props({}, {
+    range: "30d", incidents_max: "0", events_min: "1",
+  }));
+  const markup = html(tree as React.ReactElement);
+  const tile = [...markup.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/g)]
+    .find((m) => /С инцидентами/.test(stripTags(m[2])));
+  assert.ok(tile, "положительный счётчик должен быть ссылкой");
+  assert.match(stripTags(tile[2]), /1 персона/);
+
+  const href = /href="([^"]+)"/.exec(tile[1])?.[1];
+  assert.ok(href);
+  const next = new URL(href.replace(/&amp;/g, "&"), "https://argus.test");
+  assert.equal(next.searchParams.get("range"), "30d");
+  const result = await actorsPage.default(props(
+    {}, Object.fromEntries(next.searchParams),
+  ));
+  assert.match(personsPart(await pageText(result)), /Анна Смирнова/,
+    "плитка считает Анну, значит переход должен показывать её");
+});

@@ -87,10 +87,13 @@ export function sightingTitle(r: { source: string; action: string; where: string
   if (/(^|[._-])su($|[._-])/.test(a)) return `su${on}`;
   // HTTP через обратный прокси (в том числе NetBird) — запрос, а не подключение к VPN.
   if (a.startsWith("proxy.") || a.startsWith("http.request") || a === "http.access") return `${failed ? "Отказ в HTTP-запросе" : "HTTP-запрос"}${on}`;
-  // VPN — только по действию подключения: источник NetBird/VPN шлёт и другое.
-  if (a.startsWith("vpn") || a.startsWith("peer.") || ((s.includes("vpn") || s.includes("netbird")) && /(^|[._])(connect|connected|session\.(open|allow|start))($|[._])/.test(a))) {
+  // VPN — только по действию подключения (vpn.connect, peer.connected, session.open…):
+  // источник NetBird/VPN шлёт и аудит (vpn.audit.peer.added), и это не подключение.
+  const vpnish = s.includes("vpn") || s.includes("netbird") || a.startsWith("vpn.") || a.startsWith("peer.");
+  if (vpnish && !a.includes(".audit.") && /(^|[._])(connect|connected|session\.(open|allow|start))$/.test(a)) {
     return `${failed ? "Неудачное подключение" : "Подключение"} к VPN${on}`;
   }
+  if (a.startsWith("vpn.audit.")) return `Изменение в VPN: ${r.action.slice("vpn.audit.".length)}${on}`;
   if (a.includes("ssh") || (a.startsWith("auth") && (s.includes("ssh") || s.includes("linux")))) return `${failed ? "Неудачный вход" : "Вход"} по SSH${on}`;
   if (a.startsWith("auth") || a.includes("login")) return `${failed ? "Неудачный вход" : "Вход"}${on || ` в ${r.source}`}`;
   return `${r.action}${on}`;

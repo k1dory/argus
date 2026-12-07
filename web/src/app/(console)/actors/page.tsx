@@ -28,6 +28,9 @@ export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "Субъекты" };
 
 const THRESHOLDS = ["events_min", "events_max", "incidents_min", "incidents_max"] as const;
+/** Плитка считает по всем персонам периода: переход снимает числовые пороги, иначе посчитанные могут не попасть в выборку. */
+const INCIDENTS_TILE_PATCH = { show: "incidents", events_min: null, events_max: null, incidents_min: null, incidents_max: null };
+
 /** Сколько учёток без владельца видно сразу; остальные — под раскрытием. */
 const UNBOUND_SHOWN = 8;
 const RISK_ROW = "bg-[color-mix(in_oklab,var(--status-err)_6%,transparent)]";
@@ -192,7 +195,7 @@ export default async function ActorsPage({ searchParams }: PageProps<"/actors">)
         <div className="grid grid-cols-2 gap-6 lg:grid-cols-4">
           <StatTile
             label="С инцидентами" value={fmtNum(withIncidents)} unit={withIncidents === 1 ? "персона" : "персон"}
-            tone={withIncidents > 0 ? "err" : "ok"} sub={periodLabel} href={withIncidents > 0 ? `${url({ show: "incidents" })}#persons` : undefined}
+            tone={withIncidents > 0 ? "err" : "ok"} sub={periodLabel} href={withIncidents > 0 ? `${url(INCIDENTS_TILE_PATCH)}#persons` : undefined}
           />
           <StatTile
             label="Без владельца" value={ur.ok ? unboundTotal : "—"} unit="учёток"
