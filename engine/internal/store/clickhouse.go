@@ -554,24 +554,34 @@ func (c *ClickHouse) LastEngineLifecycle(ctx context.Context, node string) (acti
 
 // LastEngineLifecycleRow — то же со снимком oom_kill прошлого старта.
 func (c *ClickHouse) LastEngineLifecycleRow(ctx context.Context, node string) (EngineLifecycle, error) {
-	for _, days := range lifecycleWindowsDays {
-		row, found, err := c.lastEngineLifecycleWithin(ctx, node, days)
+	// Ступени не пересекаются и отсчитываются от одного момента: каждая
+	// следующая читает только более старый диапазон, всего — не больше 180 дней.
+	ref := strconv.FormatInt(time.Now().Unix(), 10)
+	lo := 0
+	for _, hi := range lifecycleWindowsDays {
+		row, found, err := c.lastEngineLifecycleBetween(ctx, node, ref, lo, hi)
 		if err != nil || found {
 			return row, err
 		}
+		lo = hi
 	}
 	return EngineLifecycle{}, nil
 }
 
-// lifecycleWindowsDays — ступени поиска; последняя равна TTL events.
+// lifecycleWindowsDays — границы ступеней в днях; последняя равна TTL events.
 var lifecycleWindowsDays = []int{1, 7, 30, 180}
 
-func (c *ClickHouse) lastEngineLifecycleWithin(ctx context.Context, node string, days int) (EngineLifecycle, bool, error) {
+// lastEngineLifecycleBetween — поиск в (ref-hi, ref-lo] дней; у первой ступени
+// (lo = 0) верхней границы нет, как и раньше: часы узла могут убегать вперёд.
+func (c *ClickHouse) lastEngineLifecycleBetween(ctx context.Context, node, ref string, lo, hi int) (EngineLifecycle, bool, error) {
 	out, err := c.do(ctx, `SELECT action, toString(ts) AS at, attrs['oom_kill'] AS oom_kill FROM events
-		WHERE ts >= now() - toIntervalDay({days:UInt32}) AND source_class = 'telemetry' AND source = 'argus.system'
+		WHERE ts >= toDateTime({ref:UInt32}) - toIntervalDay({hi:UInt32})
+		  AND ({lo:UInt32} = 0 OR ts < toDateTime({ref:UInt32}) - toIntervalDay({lo:UInt32}))
+		  AND source_class = 'telemetry' AND source = 'argus.system'
 		  AND product = 'engine' AND node = {node:String} AND action IN ('engine.started', 'engine.stopped')
 		  AND attrs['transport'] = 'internal'
-		ORDER BY ts DESC LIMIT 1 FORMAT JSONEachRow`, nil, map[string]string{"node": node, "days": strconv.Itoa(days)})
+		ORDER BY ts DESC LIMIT 1 FORMAT JSONEachRow`, nil,
+		map[string]string{"node": node, "ref": ref, "lo": strconv.Itoa(lo), "hi": strconv.Itoa(hi)})
 	if err != nil {
 		return EngineLifecycle{}, false, err
 	}
