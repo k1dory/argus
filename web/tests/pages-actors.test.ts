@@ -10,6 +10,7 @@ import fs from "node:fs";
 import { installNextMocks, isRedirect, loadAuth } from "./_next-mock";
 import type React from "react";
 import { html, pageText, stripTags } from "./_render";
+import { TRACE_ROWS_MAX, type TraceRow } from "../src/lib/shared/actor-trace";
 
 const auth = loadAuth();
 const mocks = installNextMocks();
@@ -211,8 +212,8 @@ test("паспорт: алиасы (действует / закрыт / на у�
   await auth.createSession("analyst1", "analyst");
   const text = await pageText(await actorPage.default(props({ id: "i.petrov" }, { range: "7d" })));
   assert.match(text, /Иван Петров i\.petrov/);
-  assert.match(text, /человек · команда platform · дежурный/);
-  assert.match(text, /Алиасы 4 · на удержании 1/);
+  assert.match(text, /человек · отдел platform · дежурный/);
+  assert.match(text, /Алиасы · 4 неоднозначных 1 · на удержании 1/);
   assert.match(text, /ivan\.petrov/);
   assert.match(text, /неоднозначно/, "login ivan.petrov действует и как uid у a.smirnova");
   assert.match(text, /на удержании/);
@@ -221,12 +222,11 @@ test("паспорт: алиасы (действует / закрыт / на у�
   assert.match(text, /2021-01-01 00:00:00/, "закрытый алиас — дата «по»");
   assert.match(text, /действует/);
   assert.match(text, /0\.30/);
-  assert.match(text, /Событий за 7 дней 10/);
-  assert.match(text, /Узлов 1/);
-  assert.match(text, /Адресов 1/);
-  assert.match(text, /Инцидентов 1/, "INC-8 начался до действия алиаса и не считается");
+  assert.match(text, /10 событий за 7 дней/);
+  assert.match(text, /Узлы · адреса 1 · 1/);
+  assert.match(text, /Инциденты\D*1 с участием субъекта/, "INC-8 начался до действия алиаса и не считается");
   assert.match(text, /syslog 7 · netflow 3/);
-  assert.match(text, /linux\.auth \(7/);
+  assert.match(text, /linux\.auth 7/);
   assert.match(text, /Входы · 1/);
   assert.match(text, /отказов 1/);
   assert.match(text, /Хосты и сеансы · 1/);
@@ -236,7 +236,7 @@ test("паспорт: алиасы (действует / закрыт / на у�
   assert.match(text, /INC-7/);
   assert.ok(!/INC-8/.test(text));
   assert.match(text, /Перебор SSH/);
-  assert.match(text, /Таймлайн · последние 7/);
+  assert.match(text, /Последние события · 7/);
   assert.match(text, /8\.8\.8\.8|bastion/);
   assert.match(text, /делятся с другой персоной/, "подсказка про неоднозначность");
   assert.match(text, /на удержании.*в сшивку не входят/);
@@ -283,8 +283,8 @@ test("паспорт: часть запросов упала — «Часть д
   let text = await pageText(await actorPage.default(props({ id: "i.petrov" })));
   assert.match(text, /Часть данных временно недоступна/);
   assert.match(text, /Не удалось загрузить: узлы/);
-  assert.match(text, /Узлов 0/);
-  assert.match(text, /Событий за 7 дней 10/, "остальные разделы на месте");
+  assert.match(text, /Узлы · адреса 0 · 1/);
+  assert.match(text, /10 событий за 7 дней/, "остальные разделы на месте");
 
   // Персона без алиасов: предикат событий — «0», и подмена ClickHouse на такие запросы ничего не возвращает.
   routes = fullRoutes().map((r) => ({ ...r, when: (s: string) => r.when(s) && !/ AND 0 /.test(s) }));
@@ -309,6 +309,43 @@ test("паспорт: неверный идентификатор и неизв�
   assert.match(text, /недоступн/i);
   assert.equal(await actorPage.generateMetadata!(props({ id: "i.petrov" })).then((m) => m.title), "i.petrov · Субъекты");
   assert.equal(await actorPage.generateMetadata!(props({ id: "Bad Id!" })).then((m) => m.title), "Субъект · Субъекты");
+});
+
+test("PR130: недоступная трасса не означает отсутствие отказов", async () => {
+  await auth.createSession("analyst1", "analyst");
+  routes.unshift({
+    when: (sql) => sql.includes("AS first_ok_ts"),
+    rows: () => [],
+    fail: true,
+  });
+  const text = await pageText(await actorPage.default(props({ id: "i.petrov" })));
+  assert.match(text, /Не удалось построить сеансы/);
+  assert.doesNotMatch(text, /Отказы\s+0\s+отклонённых действий нет/);
+});
+
+test("PR130: другой uid сохраняет подпись, даже если отличается только регистром", async () => {
+  await auth.createSession("analyst1", "analyst");
+  routes.unshift(
+    {
+      when: (sql) => sql.includes("FROM identity_aliases"),
+      rows: () => [
+        alias("i.petrov", "uid", "Alice"),
+        alias("i.petrov", "uid", "alice"),
+      ],
+    },
+    {
+      when: (sql) => sql.includes("AS first_ok_ts") && !sql.includes("dense_rank()"),
+      rows: () => [{
+        section: "app", origin: "203.0.113.5", target: "grafana",
+        target_kind: "object", dst_port: 0, source: "app",
+        action: "app.authorize", actor: "alice", details: [],
+        count: 1, fails: 0, first_ts: TS, last_ts: TS,
+      }],
+    },
+  );
+  const text = await pageText(await actorPage.default(props({ id: "i.petrov" })));
+  assert.match(text, /Доступ к grafana/);
+  assert.match(text, /как alice/, "uid Alice и uid alice — разные учётные записи");
 });
 
 /* ===== Резолв по алиасу ===== */
@@ -535,4 +572,110 @@ test("PR131: плитка риска открывает посчитанных �
   ));
   assert.match(personsPart(await pageText(result)), /Анна Смирнова/,
     "плитка считает Анну, значит переход должен показывать её");
+});
+
+const pr130TraceRow = (over: Partial<TraceRow> = {}): TraceRow => ({
+  section: "login", origin: "203.0.113.5", target: "bastion",
+  target_kind: "node", dst_port: 0, source: "linux.auth",
+  action: "auth.login", actor: "ivan.petrov",
+  count: 1, fails: 0, first_ts: TS, last_ts: TS, ...over,
+});
+
+async function pr130VisiblePassport(): Promise<string> {
+  const tree = await actorPage.default(props({ id: "i.petrov" }));
+  return stripTags(html(tree as Parameters<typeof html>[0]));
+}
+
+test("PR130: последняя активность включает более позднее сетевое событие", async () => {
+  await auth.createSession("analyst1", "analyst");
+  const later = "2026-10-29 10:30:00.000";
+  routes.unshift(
+    {
+      when: (s) => s.includes("AS first_ok_ts") && !s.includes("dense_rank()"),
+      rows: () => [pr130TraceRow()],
+    },
+    {
+      when: (s) => s.includes("AS first_ok_ts") && s.includes("dense_rank()"),
+      rows: () => [pr130TraceRow({
+        section: "network", source: "ngfw", action: "net.firewall",
+        target_kind: "dst", target: "198.51.100.10",
+        first_ts: later, last_ts: later,
+      })],
+    },
+    {
+      when: (s) => s.includes("GROUP BY source, source_class"),
+      rows: () => [{
+        source: "ngfw", source_class: "ngfw", count: 1,
+        first_ts: later, last_ts: later,
+      }],
+    },
+  );
+  assert.match(await pr130VisiblePassport(),
+    /Последняя активность\s+10-29 10:30\b/,
+    "вход в 09:30 не должен перекрывать сетевое событие в 10:30");
+});
+
+test("PR130: усечённая трасса не доказывает отсутствие отказов", async () => {
+  await auth.createSession("analyst1", "analyst");
+  const end = Date.parse("2026-10-29T09:30:00Z");
+  const stamp = (bucket: number) => new Date(end - bucket * 300_000).toISOString();
+  // Десять узлов на пятиминутную корзину: менее семи дней.
+  const allRows = Array.from({ length: TRACE_ROWS_MAX }, (_, i) =>
+    pr130TraceRow({
+      target: `bastion-${i % 10}`,
+      first_ts: stamp(Math.floor(i / 10)),
+      last_ts: stamp(Math.floor(i / 10)),
+    }));
+  const old = stamp(Math.ceil(TRACE_ROWS_MAX / 10));
+  allRows.push(pr130TraceRow({ first_ts: old, last_ts: old, fails: 1 }));
+  routes.unshift(
+    {
+      when: (s) => s.includes("AS first_ok_ts") && !s.includes("dense_rank()"),
+      rows: (p) => allRows.slice(0, Number(p.get("param_cap"))),
+    },
+    {
+      when: (s) => s.includes("AS first_ok_ts") && s.includes("dense_rank()"),
+      rows: () => [],
+    },
+  );
+  const text = await pr130VisiblePassport();
+  const tile = /Отказы\s+([\s\S]*?)\s+Инциденты/.exec(text)?.[1];
+  assert.ok(tile, "плитка отказов присутствует");
+  assert.doesNotMatch(tile, /отклонённых действий нет/);
+  assert.match(tile, /—|неизвест|непол|выборк|не менее|≥/,
+    "ограничение выборки должно быть видно на самой плитке");
+});
+
+test("PR130: последняя активность сохраняется при сбое агрегатов", async () => {
+  await auth.createSession("analyst1", "analyst");
+  routes.unshift({
+    when: (sql) => sql.includes("AS first_ok_ts")
+      || sql.includes("GROUP BY source, source_class"),
+    rows: () => [],
+    fail: true,
+  });
+  const text = await pr130VisiblePassport();
+  assert.match(text, /Не удалось загрузить: источники/);
+  assert.match(text, /Последние события · 7/);
+  assert.doesNotMatch(text,
+    /Последняя активность\s+—\s+в периоде нет событий/);
+  assert.match(text, /Последняя активность\s+10-29 09:30\b/);
+});
+
+test("PR130: последняя активность остаётся видна при сбое агрегатных запросов", async () => {
+  await auth.createSession("analyst1", "analyst");
+  routes.unshift({
+    when: (sql) => sql.includes("AS first_ok_ts")
+      || sql.includes("GROUP BY source, source_class"),
+    rows: () => [],
+    fail: true,
+  });
+
+  const text = await pr130VisiblePassport();
+  assert.match(text, /Не удалось построить сеансы/);
+  assert.match(text, /Не удалось загрузить: источники/);
+  assert.match(text, /Последние события · 7/, "таймлайн успешно загружен");
+  assert.match(text, /Последняя активность\s+10-29 09:30\b/,
+    "последнее событие таймлайна учитывается без источников и сеансов");
+  assert.doesNotMatch(text, /Последняя активность\s+—\s+в периоде нет событий/);
 });

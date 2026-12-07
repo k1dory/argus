@@ -60,12 +60,35 @@ export type JournalResult = {
   ms: number;
   /** Курсор live-tail «received_at|id» — часы ClickHouse, а не консоли. */
   cursor: string;
+  /**
+   * Счётчики вкладок ленты по их целевым фильтрам (те же фильтры без порогов
+   * серьёзности): «Все» — всё окно, «Только важное» — severity ≥ high. Иначе
+   * при «серьёзность до 4» важное считалось бы нулём и вкладка отключалась.
+   */
+  tabs: { all: number; important: number };
 };
+
+const seriesSql = (where: string) => `SELECT toString(toStartOfInterval(ts, INTERVAL {bucket:UInt32} MINUTE)) AS bucket,
+                countIf(severity < {high:UInt8}) AS low,
+                countIf(severity >= {high:UInt8} AND severity < {critical:UInt8}) AS high,
+                countIf(severity >= {critical:UInt8}) AS critical
+         FROM events WHERE ${where} GROUP BY bucket ORDER BY bucket`;
+
+const toPoints = (series: SeriesPoint[]): SeriesPoint[] => series.map((p) => ({ bucket: p.bucket, low: Number(p.low), high: Number(p.high), critical: Number(p.critical) }));
+
+function tabCounts(series: SeriesPoint[]): { all: number; important: number } {
+  let all = 0, important = 0;
+  for (const p of series) {
+    all += p.low + p.high + p.critical;
+    important += p.high + p.critical;
+  }
+  return { all, important };
+}
 
 export async function journalSearch(f: JournalFilters): Promise<JournalResult> {
   const page = Math.min(JOURNAL_MAX_PAGE, Math.max(1, f.page ?? 1));
   const built = buildWhere(toSearchInput(f));
-  const base: JournalResult = { rows: [], total: 0, page, pageSize: JOURNAL_PAGE_SIZE, series: [], bucketMinutes: built.bucketMinutes, incidents: {}, options: { sources: [], hosts: [] }, error: built.error, ms: 0, cursor: "" };
+  const base: JournalResult = { rows: [], total: 0, page, pageSize: JOURNAL_PAGE_SIZE, series: [], bucketMinutes: built.bucketMinutes, incidents: {}, options: { sources: [], hosts: [] }, error: built.error, ms: 0, cursor: "", tabs: { all: 0, important: 0 } };
   // Варианты для выпадающих списков — по окну времени, без остальных фильтров:
   // иначе выбранный источник «съел» бы все остальные варианты.
   const timeOnly = buildWhere({ ...toSearchInput({ ...f, q: "", source: undefined, host: undefined, sev: undefined, rule: undefined }) });
@@ -86,31 +109,29 @@ export async function journalSearch(f: JournalFilters): Promise<JournalResult> {
       return { ...base, cursor, options: { sources: s.map((r) => r.v), hosts: h.map((r) => r.v) } };
     }
     const th = SEVERITY.events;
-    const [rows, series, [s, h]] = await Promise.all([
+    const seriesParams = { bucket: built.bucketMinutes, high: th.high, critical: th.critical };
+    // Пороги серьёзности заданы — вкладкам нужен ряд без них (тот же разбор, без sev/sevMax).
+    const bounded = f.sev !== undefined || f.sevMax !== undefined;
+    const unbounded = bounded ? buildWhere(toSearchInput({ ...f, sev: undefined, sevMax: undefined })) : null;
+    const [rows, series, [s, h], tabSeries] = await Promise.all([
       chQuery<JournalEvent>(
         `SELECT ${SELECT} FROM events WHERE ${built.where} ORDER BY ts DESC LIMIT {limit:UInt32} OFFSET {offset:UInt32}`,
         { ...built.params, limit: JOURNAL_PAGE_SIZE, offset: (page - 1) * JOURNAL_PAGE_SIZE },
         SEARCH_SETTINGS,
       ),
-      chQuery<SeriesPoint>(
-        `SELECT toString(toStartOfInterval(ts, INTERVAL {bucket:UInt32} MINUTE)) AS bucket,
-                countIf(severity < {high:UInt8}) AS low,
-                countIf(severity >= {high:UInt8} AND severity < {critical:UInt8}) AS high,
-                countIf(severity >= {critical:UInt8}) AS critical
-         FROM events WHERE ${built.where} GROUP BY bucket ORDER BY bucket`,
-        { ...built.params, bucket: built.bucketMinutes, high: th.high, critical: th.critical },
-        SEARCH_SETTINGS,
-      ),
+      chQuery<SeriesPoint>(seriesSql(built.where), { ...built.params, ...seriesParams }, SEARCH_SETTINGS),
       optionsP,
+      unbounded && !unbounded.error ? chQuery<SeriesPoint>(seriesSql(unbounded.where), { ...unbounded.params, ...seriesParams }, SEARCH_SETTINGS) : Promise.resolve(null),
     ]);
     const events = rows.map(normalize);
-    const normalized = series.map((p) => ({ bucket: p.bucket, low: Number(p.low), high: Number(p.high), critical: Number(p.critical) }));
+    const normalized = toPoints(series);
     return {
       ...base,
       cursor,
       rows: events,
       total: normalized.reduce((n, p) => n + p.low + p.high + p.critical, 0),
       series: normalized,
+      tabs: tabCounts(tabSeries ? toPoints(tabSeries) : normalized),
       incidents: await relatedIncidents(events),
       options: { sources: s.map((r) => r.v), hosts: h.map((r) => r.v) },
       ms: Date.now() - started,

@@ -474,6 +474,16 @@ services:
       ARGUS_SESSION_IDLE_HOURS: ${ARGUS_SESSION_IDLE_HOURS:-}
       ARGUS_SESSION_MAX_HOURS: ${ARGUS_SESSION_MAX_HOURS:-}
       ARGUS_SSO_SESSION_MAX_HOURS: ${ARGUS_SSO_SESSION_MAX_HOURS:-}
+      # Трассировка запросов консоли (OpenTelemetry, OTLP/HTTP protobuf): пусто — выключена.
+      # Пример: OTEL_EXPORTER_OTLP_ENDPOINT=http://otelcol:4318. Query-строки URL, SQL и
+      # заголовки из спанов вырезаются в самой консоли до отправки.
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:-}
+      # Выключатели: true / none — не трассировать даже при заданном адресе.
+      OTEL_SDK_DISABLED: ${OTEL_SDK_DISABLED:-}
+      OTEL_TRACES_EXPORTER: ${OTEL_TRACES_EXPORTER:-}
+      OTEL_EXPORTER_OTLP_HEADERS: ${OTEL_EXPORTER_OTLP_HEADERS:-}
+      OTEL_SERVICE_NAME: ${OTEL_SERVICE_NAME:-argus-web}
       # Модуль Wazuh: 1 — страницы «Управление»/SCA и панели алертов в консоли
       # (вместе с COMPOSE_PROFILES=wazuh для shipper и policyd); 0 — скрыты.
       ARGUS_INTEGRATION_WAZUH: ${ARGUS_INTEGRATION_WAZUH:-0}
