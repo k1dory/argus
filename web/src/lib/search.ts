@@ -217,7 +217,10 @@ export function buildWhere(input: SearchInput): Built {
     conds.push(`${def.tsCol} >= toDateTime({from:String}, 'UTC')`);
     if (to.ch) {
       params.to = to.ch;
-      conds.push(`${def.tsCol} <= toDateTime({to:String}, 'UTC')`);
+      // Конец включает всю свою секунду: «до 10:01:59» — и 10:01:59.999 (ts — DateTime64(3)).
+      // Так ссылка столбика (barWindow: конец корзины минус секунда) возвращает ровно
+      // события корзины toStartOfInterval, без события ровно на её правой границе.
+      conds.push(`${def.tsCol} < toDateTime({to:String}, 'UTC') + INTERVAL 1 SECOND`);
     }
     bucketMinutes = Math.max(1, Math.round((to.ms - start.ms) / 60000 / 48));
   } else {

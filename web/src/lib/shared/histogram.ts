@@ -60,10 +60,13 @@ export function timeTicks(startMs: number, endMs: number, maxTicks = 8): AxisTic
  * выровнены по сетке toStartOfInterval и выходят за выбранные границы
  * (окно 10:01–11:37, столбик 10:00–10:02). Без обрезки клик вернул бы
  * события, которых нет ни в выдаче, ни в счётчике столбика. Секунды
- * сохраняются, если граница окна не на целой минуте.
+ * сохраняются, если граница не на целой минуте.
  */
 export function barWindow(b: { startMs: number; endMs: number }, startMs: number, endMs: number): { from: string; to: string } {
   const a = Math.max(b.startMs, startMs);
-  const z = Math.min(b.endMs, endMs);
+  // Корзина — [start, end), а конец интервала поиска включает всю свою секунду
+  // (lib/search: ts < to + 1 с). Поэтому конец корзины — последняя её секунда:
+  // событие ровно на границе уйдёт в следующий столбик, как в счётчике.
+  const z = Math.min(b.endMs - 1000, endMs);
   return { from: toDtParam(a, a % 60_000 !== 0), to: toDtParam(z, z % 60_000 !== 0) };
 }

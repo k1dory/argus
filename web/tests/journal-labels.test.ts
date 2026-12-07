@@ -84,8 +84,8 @@ test("поля языка запросов: один список для шпа�
 test("ссылка крайнего столбика обрезана по окну выдачи (журнал и поиск)", () => {
   const t = (s: string) => Date.parse(s + "Z");
   const win = { startMs: t("2026-11-27T10:01"), endMs: t("2026-11-27T11:37") };
-  assert.deepEqual(barWindow({ startMs: t("2026-11-27T10:00"), endMs: t("2026-11-27T10:02") }, win.startMs, win.endMs), { from: "2026-11-27T10:01", to: "2026-11-27T10:02" });
+  assert.deepEqual(barWindow({ startMs: t("2026-11-27T10:00"), endMs: t("2026-11-27T10:02") }, win.startMs, win.endMs), { from: "2026-11-27T10:01", to: "2026-11-27T10:01:59" });
   assert.deepEqual(barWindow({ startMs: t("2026-11-27T11:36"), endMs: t("2026-11-27T11:38") }, win.startMs, win.endMs), { from: "2026-11-27T11:36", to: "2026-11-27T11:37" });
   // Граница не на целой минуте — секунды сохраняются, а не округляются наружу.
-  assert.deepEqual(barWindow({ startMs: t("2026-11-27T10:00"), endMs: t("2026-11-27T10:02") }, t("2026-11-27T10:00:30"), win.endMs), { from: "2026-11-27T10:00:30", to: "2026-11-27T10:02" });
+  assert.deepEqual(barWindow({ startMs: t("2026-11-27T10:00"), endMs: t("2026-11-27T10:02") }, t("2026-11-27T10:00:30"), win.endMs), { from: "2026-11-27T10:00:30", to: "2026-11-27T10:01:59" });
 });
