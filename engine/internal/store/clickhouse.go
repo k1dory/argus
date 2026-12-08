@@ -557,9 +557,11 @@ type EngineLifecycle struct {
 // LastEngineLifecycle — последнее событие жизненного цикла движка этого узла
 // (engine.started | engine.stopped, attrs.transport internal) за весь срок
 // хранения events (TTL 180 дней): после месяца работы аварийный рестарт иначе
-// выглядел бы первым запуском. Чтение — от новых к старым до первой строки
-// (ORDER BY ts DESC LIMIT 1), обычно — последние парты. По нему старт отличает
-// штатный перезапуск от оборванного (OOM, kill).
+// выглядел бы первым запуском. Ключ сортировки events начинается с ts, фильтр
+// по source_class/node парты не отсекает — один запрос на 180 дней читал всю
+// таблицу (2+ млрд строк, ~26 ГБ, 40 с). Поэтому окно расширяется ступенями
+// (lifecycleWindowsDays): обычно ответ находится в первые сутки. По нему старт
+// отличает штатный перезапуск от оборванного (OOM, kill).
 func (c *ClickHouse) LastEngineLifecycle(ctx context.Context, node string) (action, at string, err error) {
 	row, err := c.LastEngineLifecycleRow(ctx, node)
 	return row.Action, row.At, err
@@ -567,23 +569,46 @@ func (c *ClickHouse) LastEngineLifecycle(ctx context.Context, node string) (acti
 
 // LastEngineLifecycleRow — то же со снимком oom_kill прошлого старта.
 func (c *ClickHouse) LastEngineLifecycleRow(ctx context.Context, node string) (EngineLifecycle, error) {
+	// Ступени не пересекаются и отсчитываются от одного момента: каждая
+	// следующая читает только более старый диапазон, всего — не больше 180 дней.
+	ref := strconv.FormatInt(time.Now().Unix(), 10)
+	lo := 0
+	for _, hi := range lifecycleWindowsDays {
+		row, found, err := c.lastEngineLifecycleBetween(ctx, node, ref, lo, hi)
+		if err != nil || found {
+			return row, err
+		}
+		lo = hi
+	}
+	return EngineLifecycle{}, nil
+}
+
+// lifecycleWindowsDays — границы ступеней в днях; последняя равна TTL events.
+var lifecycleWindowsDays = []int{1, 7, 30, 180}
+
+// lastEngineLifecycleBetween — поиск в (ref-hi, ref-lo] дней; у первой ступени
+// (lo = 0) верхней границы нет, как и раньше: часы узла могут убегать вперёд.
+func (c *ClickHouse) lastEngineLifecycleBetween(ctx context.Context, node, ref string, lo, hi int) (EngineLifecycle, bool, error) {
 	out, err := c.do(ctx, `SELECT action, toString(ts) AS at, attrs['oom_kill'] AS oom_kill FROM events
-		WHERE ts >= now() - INTERVAL 180 DAY AND source_class = 'telemetry' AND source = 'argus.system'
+		WHERE ts >= toDateTime({ref:UInt32}) - toIntervalDay({hi:UInt32})
+		  AND ({lo:UInt32} = 0 OR ts < toDateTime({ref:UInt32}) - toIntervalDay({lo:UInt32}))
+		  AND source_class = 'telemetry' AND source = 'argus.system'
 		  AND product = 'engine' AND node = {node:String} AND action IN ('engine.started', 'engine.stopped')
 		  AND attrs['transport'] = 'internal'
-		ORDER BY ts DESC LIMIT 1 FORMAT JSONEachRow`, nil, map[string]string{"node": node})
+		ORDER BY ts DESC LIMIT 1 FORMAT JSONEachRow`, nil,
+		map[string]string{"node": node, "ref": ref, "lo": strconv.Itoa(lo), "hi": strconv.Itoa(hi)})
 	if err != nil {
-		return EngineLifecycle{}, err
+		return EngineLifecycle{}, false, err
 	}
 	line := bytes.TrimSpace(out)
 	if len(line) == 0 {
-		return EngineLifecycle{}, nil
+		return EngineLifecycle{}, false, nil
 	}
 	var row EngineLifecycle
 	if err := json.Unmarshal(line, &row); err != nil {
-		return EngineLifecycle{}, errors.New("events: неожиданная строка ответа ClickHouse")
+		return EngineLifecycle{}, false, errors.New("events: неожиданная строка ответа ClickHouse")
 	}
-	return row, nil
+	return row, true, nil
 }
 
 // OperatorState — актуальные статус/владелец/заметка инцидентов, как их
