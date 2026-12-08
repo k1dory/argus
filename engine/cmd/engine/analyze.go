@@ -11,6 +11,11 @@ import (
 	"github.com/devitex-soft/argus/engine/internal/model"
 	"github.com/devitex-soft/argus/engine/internal/rules"
 	"github.com/devitex-soft/argus/engine/internal/store"
+
+	"github.com/devitex-soft/argus/engine/internal/telemetry"
+
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
 )
 
 /* ===== LLM-разборы: очередь с ограничениями =====
@@ -145,7 +150,13 @@ func (e *engine) scheduleAnalyze(inc *incidents.Incident, r *rules.Rule) (bool, 
 
 func (e *engine) analyze(ctx context.Context, inc *incidents.Incident, profile string, redact []string) {
 	e.m.analystRuns.Add(1)
+	// Спан разбора: профиль и уровень; вызов модели — дочерний HTTP-спан без
+	// адреса, запись вердикта — спан ClickHouse. Текст ошибки модели (может
+	// цитировать инцидент) в спан не идёт — только факт ошибки.
+	ctx, span := telemetry.Span(ctx, "engine.analyze", attribute.String("argus.incident.level", inc.Level))
+	defer span.End()
 	res := e.an.Analyze(ctx, inc, profile, redact)
+	span.SetAttributes(attribute.String("argus.analyst.profile", res.Profile)) // профиль после маршрутизации (force, PII, умолчание)
 	v := store.Verdict{
 		Missing: res.Verdict.Missing, Actions: res.Verdict.Actions, ConfidenceKind: "self_reported",
 		IncidentID: inc.IncidentID, EvaluatedAt: model.FormatTS(time.Now())[:19],
@@ -165,6 +176,7 @@ func (e *engine) analyze(ctx context.Context, inc *incidents.Incident, profile s
 	if res.Err != nil {
 		v.Error = res.Err.Error()
 		e.m.analystErrors.Add(1)
+		span.SetStatus(codes.Error, "analyst error")
 		slog.Warn("analyst", "incident", inc.IncidentID, "profile", res.Profile, "err", res.Err)
 	}
 	if err := e.ch.InsertVerdict(ctx, v); err != nil {

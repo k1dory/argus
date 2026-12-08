@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/devitex-soft/argus/engine/internal/incidents"
+
+	"github.com/devitex-soft/argus/engine/internal/telemetry"
 )
 
 func cfg() Config {
@@ -181,10 +183,10 @@ func TestClientProxyOnlyForCloud(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cloud.Transport.(*http.Transport).Proxy == nil {
+	if telemetry.Unwrap(cloud.Transport).(*http.Transport).Proxy == nil {
 		t.Fatal("облачный профиль должен уважать HTTPS_PROXY из окружения")
 	}
-	if strict.Transport.(*http.Transport).Proxy != nil {
+	if telemetry.Unwrap(strict.Transport).(*http.Transport).Proxy != nil {
 		t.Fatal("egress deny не должен ходить через прокси")
 	}
 }

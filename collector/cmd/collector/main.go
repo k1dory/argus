@@ -35,6 +35,8 @@ import (
 	"github.com/devitex-soft/argus/collector/internal/parse"
 	"github.com/devitex-soft/argus/collector/internal/pull"
 	"github.com/devitex-soft/argus/collector/internal/sink"
+
+	"github.com/devitex-soft/argus/collector/internal/telemetry"
 )
 
 // TLSConfig — приёмник RFC 5425. Пустой Addr — выключен; с непустым Addr в
@@ -547,6 +549,19 @@ func main() {
 	// от compose stop посреди дозаписи батча убивал бы процесс и терял батч.
 	ctx, cancel := context.WithCancel(sigCtx)
 	defer cancel()
+	// Трассировка (OpenTelemetry) — только при заданном OTEL_EXPORTER_OTLP_ENDPOINT;
+	// отказ настройки приём не останавливает. Досылка спанов — после дренажа.
+	stopTracing, err := telemetry.Setup(ctx, "argus-collector", env("APP_VERSION", "dev"))
+	if err != nil {
+		slog.Error("трассировка не включена", "err", err)
+	}
+	defer func() {
+		sctx, scancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer scancel()
+		if err := stopTracing(sctx); err != nil {
+			telemetry.ExportError(err)
+		}
+	}()
 	// Дренаж ограничен: источник, который не слушает отмену (зависшее чтение файла
 	// курсора, сетевой вызов без контекста), иначе держал бы wg.Wait вечно — процесс
 	// без приёма, но живой, и compose его не перезапускает. После ARGUS_SHUTDOWN_TIMEOUT

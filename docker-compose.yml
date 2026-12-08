@@ -252,6 +252,20 @@ services:
     environment:
       CLICKHOUSE_URL: http://clickhouse:8123
       CLICKHOUSE_DB: argus
+      # Трассировка (OpenTelemetry, OTLP/HTTP protobuf) — как у консоли: пусто — выключена.
+      # Query, пути URL, SQL, заголовки и тексты исключений ClickHouse в спаны не попадают.
+      # Имя сервиса — своей переменной: общий OTEL_SERVICE_NAME из .env склеил бы сервисы.
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:-}
+      OTEL_SDK_DISABLED: ${OTEL_SDK_DISABLED:-}
+      OTEL_TRACES_EXPORTER: ${OTEL_TRACES_EXPORTER:-}
+      OTEL_EXPORTER_OTLP_HEADERS: ${OTEL_EXPORTER_OTLP_HEADERS:-}
+      OTEL_SERVICE_NAME: ${ARGUS_COLLECTOR_OTEL_SERVICE_NAME:-argus-collector}
+      # Доля новых трасс (0..1, пусто — 1) и общий ключ решения для трасс с traceparent.
+      OTEL_TRACES_SAMPLER_ARG: ${OTEL_TRACES_SAMPLER_ARG:-}
+      ARGUS_OTEL_REMOTE_SAMPLER_ARG: ${ARGUS_OTEL_REMOTE_SAMPLER_ARG:-}   # доля трасс от консоли (traceparent), пусто — 1
+      ARGUS_OTEL_SAMPLING_KEY: ${ARGUS_OTEL_SAMPLING_KEY:-}
+      APP_VERSION: ${APP_VERSION:-dev}   # service.version спанов
       CLICKHOUSE_USER: argus_collector
       CLICKHOUSE_PASSWORD: ${CLICKHOUSE_COLLECTOR_PASSWORD:?CLICKHOUSE_COLLECTOR_PASSWORD не задан — ./scripts/argus init}
       ARGUS_INGEST_TOKEN: ${ARGUS_INGEST_TOKEN:?ARGUS_INGEST_TOKEN не задан — ./scripts/argus init}
@@ -338,6 +352,20 @@ services:
       args:
         REGISTRY: ${REGISTRY_MIRROR:-docker.io}
     environment:
+      # Трассировка (OpenTelemetry, OTLP/HTTP protobuf) — как у консоли: пусто — выключена.
+      # Query, пути URL, SQL, заголовки и тексты исключений ClickHouse в спаны не попадают.
+      # Имя сервиса — своей переменной: общий OTEL_SERVICE_NAME из .env склеил бы сервисы.
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:-}
+      OTEL_SDK_DISABLED: ${OTEL_SDK_DISABLED:-}
+      OTEL_TRACES_EXPORTER: ${OTEL_TRACES_EXPORTER:-}
+      OTEL_EXPORTER_OTLP_HEADERS: ${OTEL_EXPORTER_OTLP_HEADERS:-}
+      OTEL_SERVICE_NAME: ${ARGUS_ENGINE_OTEL_SERVICE_NAME:-argus-engine}
+      # Доля новых трасс (0..1, пусто — 1) и общий ключ решения для трасс с traceparent.
+      OTEL_TRACES_SAMPLER_ARG: ${OTEL_TRACES_SAMPLER_ARG:-}
+      ARGUS_OTEL_REMOTE_SAMPLER_ARG: ${ARGUS_OTEL_REMOTE_SAMPLER_ARG:-}   # доля трасс от консоли (traceparent), пусто — 1
+      ARGUS_OTEL_SAMPLING_KEY: ${ARGUS_OTEL_SAMPLING_KEY:-}
+      APP_VERSION: ${APP_VERSION:-dev}   # service.version спанов
       # Active-response Wazuh как исполнитель реагирования (те же креды, что у policyd)
       WAZUH_API_URL: ${WAZUH_API_URL:-}
       WAZUH_API_USER: ${WAZUH_API_USER:-wazuh}
@@ -571,6 +599,19 @@ services:
         APP_VERSION: ${APP_VERSION:-dev}
     profiles: ["mcp"]
     environment:
+      # Трассировка (OpenTelemetry, OTLP/HTTP protobuf) — как у консоли: пусто — выключена.
+      # Query, пути URL, SQL, заголовки и тексты исключений ClickHouse в спаны не попадают.
+      # Имя сервиса — своей переменной: общий OTEL_SERVICE_NAME из .env склеил бы сервисы.
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:-}
+      OTEL_SDK_DISABLED: ${OTEL_SDK_DISABLED:-}
+      OTEL_TRACES_EXPORTER: ${OTEL_TRACES_EXPORTER:-}
+      OTEL_EXPORTER_OTLP_HEADERS: ${OTEL_EXPORTER_OTLP_HEADERS:-}
+      OTEL_SERVICE_NAME: ${ARGUS_MCP_OTEL_SERVICE_NAME:-argus-mcp}
+      # Доля новых трасс (0..1, пусто — 1) и общий ключ решения для трасс с traceparent.
+      OTEL_TRACES_SAMPLER_ARG: ${OTEL_TRACES_SAMPLER_ARG:-}
+      ARGUS_OTEL_REMOTE_SAMPLER_ARG: ${ARGUS_OTEL_REMOTE_SAMPLER_ARG:-}   # доля трасс от консоли (traceparent), пусто — 1
+      ARGUS_OTEL_SAMPLING_KEY: ${ARGUS_OTEL_SAMPLING_KEY:-}
       ARGUS_URL: http://web:3000
       ARGUS_API_TOKEN: ${ARGUS_API_TOKEN:-}
       # Bearer для клиентов по HTTP — обязателен в режиме -http (иначе сервер не стартует),

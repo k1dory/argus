@@ -23,6 +23,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/devitex-soft/argus/engine/internal/telemetry"
 )
 
 // Типы вопросов.
@@ -152,6 +154,7 @@ func (c *Client) Decide(ctx context.Context, state string, qs map[string]Questio
 	}
 	noRedirect := *hc
 	noRedirect.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	noRedirect.Transport = telemetry.Transport(noRedirect.Transport, false) // токен в query адреса в спан не попадает
 	resp, err := noRedirect.Do(req)
 	if err != nil {
 		return Response{}, c.fail(transportClass(ctx, err), 0)

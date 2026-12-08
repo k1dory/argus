@@ -20,15 +20,19 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/signal"
 	"regexp"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/devitex-soft/argus/triage/filter"
 	"github.com/devitex-soft/argus/triage/redact"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/devitex-soft/argus/mcp/internal/telemetry"
 )
 
 var version = "dev"
@@ -479,6 +483,7 @@ func newServer(c *client, ps *profiles) *mcp.Server {
 		func(_ context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
 			return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{{URI: req.Params.URI, MIMEType: "text/markdown", Text: searchSyntax + actorSyntax}}}, nil
 		})
+	server.AddReceivingMiddleware(traceTools)
 	return server
 }
 
@@ -496,7 +501,8 @@ func main() {
 		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec // внутренний CA Caddy на стенде
 		log.Print("ARGUS_INSECURE_TLS=1: сертификат консоли не проверяется — только для стенда с внутренним CA")
 	}
-	c := &client{base: base, token: token, http: &http.Client{Transport: tr, Timeout: 60 * time.Second}}
+	// Консоль — свой сервис: спан вызова (метод, хост, код) и traceparent ей.
+	c := &client{base: base, token: token, http: &http.Client{Transport: telemetry.Transport(tr, true), Timeout: 60 * time.Second}}
 
 	ps, err := profilesFromEnv()
 	if err != nil {
@@ -505,6 +511,13 @@ func main() {
 	server := newServer(c, ps)
 
 	ctx := context.Background()
+	// Трассировка — только при заданном OTEL_EXPORTER_OTLP_ENDPOINT (журнал — stderr,
+	// stdio-транспорт не задевает).
+	stopTracing, err := telemetry.Setup(ctx, "argus-mcp", version)
+	if err != nil {
+		log.Printf("трассировка не включена: %v", err)
+	}
+	defer flushTracing(stopTracing)
 	if *httpAddr != "" {
 		// SDK не проверяет ни Authorization, ни Origin: без этого любой сайт через
 		// DNS rebinding к 127.0.0.1 или любой контейнер в сети читал бы SIEM под
@@ -533,12 +546,22 @@ func main() {
 			bearers = append(bearers, bearer{token: triageToken, profile: profileTriage})
 		}
 		inner := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, nil)
-		h := guard(inner, bearers, origins, newLimiter(rate, time.Minute))
+		// Серверный спан снаружи guard: отказы 401/403/429 тоже видны. Клиенты MCP —
+		// внешние: их traceparent не принимается.
+		h := telemetry.Handler(requestSpanHeader(guard(inner, bearers, origins, newLimiter(rate, time.Minute))), telemetry.ServerOptions{})
 		srv := &http.Server{Addr: *httpAddr, Handler: h, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 5 * time.Minute, IdleTimeout: 2 * time.Minute}
 		log.Printf("argus-mcp %s: Streamable HTTP на %s → %s (bearer обязателен, профиль по умолчанию %s, токенов triage: %d)", version, *httpAddr, base, ps.def.name, len(bearers)-1)
-		log.Fatal(srv.ListenAndServe())
+		if err := serveUntilSignal(srv); err != nil {
+			flushTracing(stopTracing) // log.Fatal отложенные вызовы не выполняет
+			log.Fatal(err)
+		}
+		return
 	}
-	if err := server.Run(ctx, &mcp.StdioTransport{}); err != nil {
+	// stdio: SIGINT/SIGTERM завершают Run штатно — через main, с досылкой спанов.
+	sctx, stop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	if err := server.Run(sctx, &mcp.StdioTransport{}); err != nil && sctx.Err() == nil {
+		flushTracing(stopTracing)
 		log.Fatal(err)
 	}
 }

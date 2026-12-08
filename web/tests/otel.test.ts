@@ -126,3 +126,24 @@ test("список маршрутов совпадает с деревом app/ 
   walk(root, []);
   assert.deepEqual([...found].sort(), [...ROUTES].sort(), "обновите ROUTES в lib/otel/policy.ts");
 });
+
+test("traceparent к движку: только при активном спане, без baggage; выключено — пусто", async () => {
+  const { traceHeaders } = await import("../src/lib/otel/propagate");
+  const api = await import("@opentelemetry/api");
+  const { W3CTraceContextPropagator, W3CBaggagePropagator, CompositePropagator } = await import("@opentelemetry/core");
+  assert.deepEqual(traceHeaders(), {}, "без пропагатора — ничего");
+  const { AsyncLocalStorageContextManager } = await import("@opentelemetry/context-async-hooks");
+  api.context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable());
+  api.propagation.setGlobalPropagator(new CompositePropagator({ propagators: [new W3CTraceContextPropagator(), new W3CBaggagePropagator()] }));
+  try {
+    const sc = { traceId: "4bf92f3577b34da6a3ce929d0e0e4736", spanId: "00f067aa0ba902b7", traceFlags: 1, traceState: new (await import("@opentelemetry/core")).TraceState("vendor=ivan") };
+    let ctx = api.trace.setSpanContext(api.context.active(), sc);
+    ctx = api.propagation.setBaggage(ctx, api.propagation.createBaggage({ user: { value: "i.petrov" } }));
+    const h = api.context.with(ctx, () => traceHeaders());
+    assert.equal(h.traceparent, "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01");
+    assert.deepEqual(Object.keys(h), ["traceparent"], "ни baggage, ни tracestate");
+  } finally {
+    api.propagation.disable();
+    api.context.disable();
+  }
+});

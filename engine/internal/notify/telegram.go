@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"net/http"
 	"time"
+
+	"github.com/devitex-soft/argus/engine/internal/telemetry"
 )
 
 type Telegram struct {
@@ -22,7 +24,7 @@ func NewTelegram(token, chatID string) *Telegram {
 	if token == "" || chatID == "" {
 		return nil
 	}
-	return &Telegram{Token: token, ChatID: chatID, http: &http.Client{Timeout: 10 * time.Second}, limit: NewLimiter(20)}
+	return &Telegram{Token: token, ChatID: chatID, http: &http.Client{Timeout: 10 * time.Second, Transport: telemetry.Transport(nil, false)}, limit: NewLimiter(20)}
 }
 
 // SetLimit — сообщений в минуту (по умолчанию 20).

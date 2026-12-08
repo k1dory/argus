@@ -19,6 +19,7 @@ import (
 	"github.com/devitex-soft/argus/engine/internal/eval"
 	"github.com/devitex-soft/argus/engine/internal/incidents"
 	"github.com/devitex-soft/argus/engine/internal/model"
+	"github.com/devitex-soft/argus/engine/internal/telemetry"
 )
 
 type ClickHouse struct {
@@ -60,7 +61,12 @@ func (c *ClickHouse) InsertEvents(ctx context.Context, events []*model.Event) er
 	return c.insert(ctx, "events", rows)
 }
 
-func (c *ClickHouse) do(ctx context.Context, query string, body io.Reader, params map[string]string) ([]byte, error) {
+func (c *ClickHouse) do(ctx context.Context, query string, body io.Reader, params map[string]string) (out []byte, err error) {
+	// Клиентский спан запроса: операция и таблица, HTTP-код и код исключения;
+	// ни SQL, ни параметров, ни текста исключения (он цитирует данные).
+	ctx, span := telemetry.StartDB(ctx, query)
+	status, code := 0, ""
+	defer func() { telemetry.EndDB(span, status, code, err) }()
 	q := url.Values{}
 	q.Set("database", c.db)
 	q.Set("date_time_input_format", "best_effort")
@@ -75,7 +81,6 @@ func (c *ClickHouse) do(ctx context.Context, query string, body io.Reader, param
 		q.Set("param_"+k, v)
 	}
 	var req *http.Request
-	var err error
 	if body != nil {
 		q.Set("query", query)
 		req, err = http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/?"+q.Encode(), body)
@@ -91,8 +96,9 @@ func (c *ClickHouse) do(ctx context.Context, query string, body io.Reader, param
 		return nil, fmt.Errorf("clickhouse: %w", err)
 	}
 	defer resp.Body.Close()
+	status = resp.StatusCode
 	const maxResponseBytes = 256 << 20
-	out, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
+	out, err = io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("clickhouse response: %w", err)
 	}
@@ -100,12 +106,15 @@ func (c *ClickHouse) do(ctx context.Context, query string, body io.Reader, param
 		return nil, fmt.Errorf("clickhouse response exceeds %d bytes", maxResponseBytes)
 	}
 	if resp.StatusCode != http.StatusOK {
+		code = chCode(resp, out)
 		return nil, chError(resp, out)
 	}
-	if code := resp.Header.Get("X-ClickHouse-Exception-Code"); code != "" && code != "0" {
+	if hdr := resp.Header.Get("X-ClickHouse-Exception-Code"); hdr != "" && hdr != "0" {
+		code = chCode(resp, out)
 		return nil, chError(resp, out)
 	}
 	if loc := responseException.FindIndex(out); loc != nil {
+		code = chCode(resp, out[loc[0]:])
 		return nil, chError(resp, out[loc[0]:])
 	}
 	return out, nil
@@ -113,10 +122,8 @@ func (c *ClickHouse) do(ctx context.Context, query string, body io.Reader, param
 
 var exceptionCode = regexp.MustCompile(`Code:\s*(\d+)`)
 
-// chError — ошибка ClickHouse без текста исключения: он цитирует данные запроса
-// (вердикт, строку события), а ошибка уходит в журнал движка. Статус, код (из
-// заголовка или тела) и query_id; полный текст — в system.query_log.
-func chError(resp *http.Response, body []byte) error {
+// chCode — код исключения ClickHouse: из заголовка, иначе из тела; пусто — нет.
+func chCode(resp *http.Response, body []byte) string {
 	code := strings.TrimSpace(resp.Header.Get("X-ClickHouse-Exception-Code"))
 	if _, err := strconv.Atoi(code); err != nil || code == "0" {
 		code = ""
@@ -124,6 +131,14 @@ func chError(resp *http.Response, body []byte) error {
 			code = string(m[1])
 		}
 	}
+	return code
+}
+
+// chError — ошибка ClickHouse без текста исключения: он цитирует данные запроса
+// (вердикт, строку события), а ошибка уходит в журнал движка. Статус, код (из
+// заголовка или тела) и query_id; полный текст — в system.query_log.
+func chError(resp *http.Response, body []byte) error {
+	code := chCode(resp, body)
 	msg := "clickhouse HTTP " + strconv.Itoa(resp.StatusCode)
 	if code != "" {
 		msg += " code " + code

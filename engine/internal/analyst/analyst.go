@@ -34,6 +34,8 @@ import (
 	"github.com/devitex-soft/argus/engine/internal/incidents"
 	"github.com/devitex-soft/argus/engine/internal/respond"
 	"github.com/devitex-soft/argus/engine/internal/webhook"
+
+	"github.com/devitex-soft/argus/engine/internal/telemetry"
 )
 
 type Profile struct {
@@ -392,7 +394,8 @@ func (a *Analyst) client(name string, p Profile) (*http.Client, error) {
 	if d, err := time.ParseDuration(p.Timeout); err == nil && d > 0 {
 		clientTimeout = d
 	}
-	c := &http.Client{Timeout: clientTimeout, Transport: tr,
+	// Спан вызова модели: метод, хост, код — без пути, query и заголовков (ключ API).
+	c := &http.Client{Timeout: clientTimeout, Transport: telemetry.Transport(tr, false),
 		CheckRedirect: func(req *http.Request, _ []*http.Request) error {
 			return fmt.Errorf("llm: редирект на %s запрещён", req.URL.Redacted())
 		}}

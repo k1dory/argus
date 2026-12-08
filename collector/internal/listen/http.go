@@ -14,6 +14,8 @@ import (
 
 	"github.com/devitex-soft/argus/collector/internal/model"
 	"github.com/devitex-soft/argus/collector/internal/parse"
+
+	"github.com/devitex-soft/argus/collector/internal/telemetry"
 )
 
 // HTTPHandlers — вебхуки: k8s audit, GitLab, сырой CEF/syslog по HTTPS и
@@ -190,7 +192,9 @@ func (h *HTTPHandlers) Mux() http.Handler {
 		}
 		h.acceptEvents(w, r, events)
 	}))
-	return recoverHandler(mux)
+	// Серверный спан по шаблону маршрута. Источники — внешние системы: их
+	// traceparent не принимается (трасса начинается здесь); /healthz и /metrics не трассируются.
+	return telemetry.Handler(recoverHandler(mux), telemetry.ServerOptions{Route: telemetry.MuxRoute(mux), Skip: []string{"/healthz", "/metrics"}})
 }
 
 func readIngestBody(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, bool) {

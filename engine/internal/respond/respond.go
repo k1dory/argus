@@ -57,6 +57,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/devitex-soft/argus/engine/internal/telemetry"
 )
 
 const (
@@ -329,10 +331,10 @@ func parseManualTTL(s string, warn func(string)) time.Duration {
 }
 
 func newClient(insecure bool) *http.Client {
-	return &http.Client{Timeout: executorTimeout, Transport: &http.Transport{
+	return &http.Client{Timeout: executorTimeout, Transport: telemetry.Transport(&http.Transport{
 		TLSClientConfig: &tls.Config{InsecureSkipVerify: insecure, MinVersion: tls.VersionTLS12}, //nolint:gosec // insecure_tls — осознанный флаг в конфиге
 		IdleConnTimeout: 90 * time.Second, MaxIdleConnsPerHost: 4,
-	}}
+	}, false)}
 }
 
 func (r *Responder) client(insecure bool) *http.Client {

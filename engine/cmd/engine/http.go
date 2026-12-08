@@ -17,6 +17,7 @@ import (
 	"github.com/devitex-soft/argus/engine/internal/model"
 	"github.com/devitex-soft/argus/engine/internal/respond"
 	"github.com/devitex-soft/argus/engine/internal/store"
+	"github.com/devitex-soft/argus/engine/internal/telemetry"
 )
 
 /* ===== управляющий API =====
@@ -160,7 +161,7 @@ func (e *engine) handler() http.Handler {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "некорректная операция"})
 			return
 		}
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(e.ctx), 30*time.Second)
+		ctx, cancel := context.WithTimeout(telemetry.WithSpanOf(context.WithoutCancel(e.ctx), r.Context()), 30*time.Second)
 		defer cancel()
 		event, err := e.transitionIncident(ctx, id, in)
 		if err != nil {
@@ -200,7 +201,7 @@ func (e *engine) handler() http.Handler {
 			return
 		}
 		// Обрыв клиента не должен оборвать запрос к NGFW на середине и потерять запись в журнале.
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(e.ctx), 60*time.Second)
+		ctx, cancel := context.WithTimeout(telemetry.WithSpanOf(context.WithoutCancel(e.ctx), r.Context()), 60*time.Second)
 		defer cancel()
 		actor := orDefault(strings.TrimSpace(in.User), "оператор")
 		res, err := e.resp.BlockIP(ctx, in.IP, id, in.Reason)
@@ -263,7 +264,7 @@ func (e *engine) handler() http.Handler {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "нужна причина снятия (reason)"})
 			return
 		}
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(e.ctx), 60*time.Second)
+		ctx, cancel := context.WithTimeout(telemetry.WithSpanOf(context.WithoutCancel(e.ctx), r.Context()), 60*time.Second)
 		defer cancel()
 		actor := orDefault(strings.TrimSpace(in.User), "оператор")
 		now := time.Now()
@@ -364,7 +365,7 @@ func (e *engine) handler() http.Handler {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "нужна причина исключения (reason)"})
 			return
 		}
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(e.ctx), 30*time.Second)
+		ctx, cancel := context.WithTimeout(telemetry.WithSpanOf(context.WithoutCancel(e.ctx), r.Context()), 30*time.Second)
 		defer cancel()
 		actor := orDefault(strings.TrimSpace(in.User), "оператор")
 		now := time.Now().UTC().Truncate(time.Second)
@@ -395,7 +396,7 @@ func (e *engine) handler() http.Handler {
 			return
 		}
 		now := time.Now().UTC().Truncate(time.Second)
-		ctxRead, cancelRead := context.WithTimeout(context.WithoutCancel(e.ctx), 30*time.Second)
+		ctxRead, cancelRead := context.WithTimeout(telemetry.WithSpanOf(context.WithoutCancel(e.ctx), r.Context()), 30*time.Second)
 		defer cancelRead()
 		// Исключения из журнала при старте ещё не прочитаны — 503, а не «не исключён».
 		if !e.respReady(ctxRead, now) {
@@ -406,7 +407,7 @@ func (e *engine) handler() http.Handler {
 			writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "адрес не исключён из автоблокировки"})
 			return
 		}
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(e.ctx), 30*time.Second)
+		ctx, cancel := context.WithTimeout(telemetry.WithSpanOf(context.WithoutCancel(e.ctx), r.Context()), 30*time.Second)
 		defer cancel()
 		actor := orDefault(strings.TrimSpace(in.User), "оператор")
 		if err := e.ch.InsertResponses(ctx, []store.ResponseRow{excludeRow(ip, actor, in.Reason, now, now)}); err != nil {
@@ -453,7 +454,10 @@ func (e *engine) handler() http.Handler {
 		w.WriteHeader(http.StatusAccepted)
 		fmt.Fprintf(w, "analyze scheduled: %s\n", id)
 	}))
-	return mux
+	// Серверный спан на запрос (имя — шаблон маршрута); traceparent консоли
+	// принимается — её запрос и работа движка в одной трассе. /healthz и /metrics
+	// опрашиваются часто и не трассируются.
+	return telemetry.Handler(mux, telemetry.ServerOptions{Route: telemetry.MuxRoute(mux), Propagate: true, Skip: []string{"/healthz", "/metrics"}})
 }
 
 // activeBlock — у адреса есть активная блокировка.

@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/devitex-soft/argus/collector/internal/telemetry"
 )
 
 // Inserter — то, что нужно писателю от хранилища; ClickHouse реализует,
@@ -106,7 +108,7 @@ func New(base, db, user, pass string) *ClickHouse {
 		http: &http.Client{Timeout: 30 * time.Second}}
 }
 
-func (c *ClickHouse) insert(ctx context.Context, table string, rows []any) error {
+func (c *ClickHouse) insert(ctx context.Context, table string, rows []any) (err error) {
 	if len(rows) == 0 {
 		return nil
 	}
@@ -129,6 +131,11 @@ func (c *ClickHouse) insert(ctx context.Context, table string, rows []any) error
 	// С async_insert+wait_for_async_insert ответ приходит после записи в буфер вставок;
 	// wait_end_of_query дополнительно буферизует ответ, и ошибка — HTTP-статусом.
 	q.Set("wait_end_of_query", "1")
+	// Спан вставки: «clickhouse INSERT <таблица>», HTTP-код и код исключения;
+	// ни строк, ни текста исключения (он цитирует данные строки).
+	ctx, span := telemetry.StartDB(ctx, "INSERT INTO "+table)
+	status, code := 0, ""
+	defer func() { telemetry.EndDB(span, status, code, err) }() // любой возврат с ошибкой — ошибка спана
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/?"+q.Encode(), &body)
 	if err != nil {
 		return err
@@ -139,11 +146,14 @@ func (c *ClickHouse) insert(ctx context.Context, table string, rows []any) error
 		return fmt.Errorf("clickhouse %s: %w", table, err)
 	}
 	defer resp.Body.Close()
+	status = resp.StatusCode
 	msg, readErr := io.ReadAll(io.LimitReader(resp.Body, (4<<10)+1))
 	// Ошибка ClickHouse распознаётся до проверки размера: длинное исключение (27, 241)
 	// иначе теряло код и уходило в транспортные повторы вместо деления батча/отказа.
-	if code := resp.Header.Get("X-ClickHouse-Exception-Code"); resp.StatusCode != http.StatusOK || (code != "" && code != "0") || codeRe.Match(msg) {
-		return parseError(table, resp.StatusCode, code, string(msg[:min(len(msg), 4<<10)]))
+	if hdr := resp.Header.Get("X-ClickHouse-Exception-Code"); resp.StatusCode != http.StatusOK || (hdr != "" && hdr != "0") || codeRe.Match(msg) {
+		perr := parseError(table, resp.StatusCode, hdr, string(msg[:min(len(msg), 4<<10)]))
+		code = strconv.Itoa(perr.Code) // в спан — только статус и код
+		return perr
 	}
 	if readErr != nil {
 		return fmt.Errorf("clickhouse %s response: %w", table, readErr)
