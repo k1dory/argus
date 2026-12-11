@@ -5,14 +5,14 @@ import "server-only";
 // по updated_at, deleted = 0), срез событий по алиасам с учётом интервалов
 // действия, инциденты субъекта, резолв сырого значения в персону. Все
 // значения — только параметрами, окно по ts обязательно и не шире 30 дней.
-import { chCommand, chQuery as chQueryRaw, safeQuery } from "./clickhouse";
+import { ClickHouseError, chCommand, chQuery as chQueryRaw, safeQuery } from "./clickhouse";
 import { SEARCH_SETTINGS } from "./search";
 import { chTs, LOG_COLUMNS, toLogItem, type LogItem } from "./shared/log-query";
 import type { TriageBinding } from "./shared/triage";
 import { buildTrace, TRACE_BUCKET_SEC, TRACE_NETWORK_TOP, TRACE_ROWS_MAX, type ActorTrace, type TraceRow } from "./shared/actor-trace";
 import {
   activityPlan, formEncodedBytes,
-  ACTOR_KEYS_EXPR, ACTOR_KINDS, activeAliases, aliasColumnExpr, aliasPredicate, aliasPrefilter, aliasActiveAt, aliasMatches, aliasKey, ambiguousAliases, bucketEvents, canonicalIp, canonicalPhone, chStringArray, clampWindow, SECTION_LABELS, SECTION_SQL, SECTIONS, CONFIRMED_NOTE_PREFIX, HOLD_CONFIDENCE, HOLD_NOTE_PREFIX, isAliasKind, isHeld, LOWERCASE_KINDS, normalizeAliasValue, rangeWindow, resolveStatus,
+  ACTOR_KEYS_EXPR, ACTOR_KINDS, activeAliases, aliasColumn, aliasColumnExpr, aliasInterval, aliasPredicate, aliasPrefilter, aliasActiveAt, aliasMatches, aliasKey, ambiguousAliases, bucketEvents, canonicalIp, canonicalPhone, chStringArray, clampWindow, SECTION_LABELS, SECTION_SQL, SECTIONS, CONFIRMED_NOTE_PREFIX, HOLD_CONFIDENCE, HOLD_NOTE_PREFIX, isAliasKind, isHeld, LOWERCASE_KINDS, normalizeAliasValue, rangeWindow, resolveStatus,
   type ActorIncident, type ActorRange, type ActorReport, type Alias, type AliasInput, type ClassCount, type IpStat, type NodeStat, type Person, type PersonInput, type ResolveMatch, type ResolveStatus, type SourceCoverage, type Window,
 } from "./shared/actors";
 
@@ -86,6 +86,53 @@ const PERSONS_PER_QUERY = 100;
 /** SQL одного запроса инцидентов не длиннее стольких байт (текст SQL — ASCII). */
 const INCIDENT_SQL_MAX = 64 * 1024;
 
+// Проекция 0041 хранит count/min/max по ключам субъектов и часу. Внутри
+// полного часа достаточно последней метки, если владелец каждого ключа
+// постоянен. Неполные часы и смены владельца читаем с точностью DateTime64(3).
+function actorEventRows(w: Window, keys: string[], filter: string, boundaries: Iterable<number>) {
+  const hourMs = 3_600_000;
+  const hour = "intDiv(toUnixTimestamp64Milli(ts), 3600000)";
+  const rawHours = new Set<number>();
+  let changesWithinWindow = false;
+  for (const ms of [w.fromMs, ...boundaries, w.toMs]) {
+    if (w.fromMs < ms && ms < w.toMs) changesWithinWindow = true;
+    if (ms >= w.fromMs && ms <= w.toMs && ms % hourMs !== 0) rawHours.add(Math.floor(ms / hourMs));
+  }
+  const keyList = keys.join(", ");
+  const from = "parseDateTime64BestEffort({from:String}, 3, 'UTC')";
+  const to = "parseDateTime64BestEffort({to:String}, 3, 'UTC')";
+  const params = {
+    from: chTs(w.fromMs), to: chTs(w.toMs), firstHour: Math.floor(w.fromMs / hourMs),
+    lastHour: Math.ceil(w.toMs / hourMs), rawHours: `[${[...rawHours].join(",")}]`,
+  };
+  const selects: string[] = [];
+  if (params.lastHour - params.firstHour > rawHours.size) {
+    selects.push(`SELECT ${keyList}, countIf(ts = ts) AS weight, min(ts) AS first_seen, max(ts) AS last_seen
+      FROM events WHERE event_hour >= {firstHour:Int64} AND event_hour < {lastHour:Int64}
+      AND event_hour NOT IN {rawHours:Array(Int64)} AND candidate GROUP BY ${changesWithinWindow ? "event_hour, " : ""}${keyList}`);
+  }
+  if (rawHours.size || !selects.length) {
+    selects.push(`SELECT ${keyList}, toUInt64(1) AS weight, ts AS first_seen, ts AS last_seen
+      FROM events WHERE ts >= ${from} AND ts < ${to} AND event_hour IN {rawHours:Array(Int64)} AND candidate`);
+  }
+  return { sql: `WITH ${filter} AS candidate, ${hour} AS event_hour ${selects.join(" UNION ALL ")}`, params };
+}
+
+const DAY_MS = 86_400_000;
+
+/** Пока старые части ещё без p_actor_hour, недельный запрос может читать
+ * миллиард событий. Оцениваем верхнюю границу по метаданным активных частей.
+ * Для большого архива запрашиваем сутки за раз. */
+async function activityBatchMs(w: Window): Promise<number> {
+  const duration = w.toMs - w.fromMs;
+  if (duration <= DAY_MS) return DAY_MS;
+  const [parts] = await chQuery<{ raw_rows: string | number }>(
+    `SELECT sum(rows) AS raw_rows FROM system.parts WHERE database = currentDatabase()
+     AND table = 'events' AND active AND NOT has(projections, 'p_actor_hour')`,
+  );
+  return Number(parts?.raw_rows) > 100_000_000 ? DAY_MS : duration;
+}
+
 /**
  * Список персон с активностью за период. События — один проход по окну на всех
  * персон (activityPlan: поиск по ключам строки, без OR по алиасам), с предфильтром
@@ -112,27 +159,59 @@ export async function listPersons(range: ActorRange | Window, now = Date.now()):
   const plan = activityPlan(persons.map((p) => ({ id: p.person_id, aliases: byPerson.get(p.person_id) ?? [] })), w);
   const eventsQuery = plan.persons.length ? (async () => {
     // Предфильтр: до PREFILTER_INDEX_MAX значений — hasAny по idx_actor_keys, больше — IN.
-    const pf = aliasPrefilter(persons.flatMap((p) => byPerson.get(p.person_id) ?? []));
-    // Внутренний GROUP BY — по набору классов (наборов бывает больше, чем персон: 300 uid ×
-    // 300 узлов дают 90 000), внешний раскрывает наборы в персоны (plan.who) и сводит до
-    // персон: строк в ответе не больше, чем персон, и предел max_result_rows с break
-    // (действует только на итог) обрезать их не может.
-    const rows = await chQuery<{ p: string | number; n: string | number; last_ts: string }>(
-      `SELECT p, sum(n) AS n, toString(max(last)) AS last_ts
-       FROM (SELECT hits, count() AS n, max(ts) AS last
-             FROM (SELECT ts, ${plan.hits} AS hits FROM events
-                   WHERE ts >= parseDateTime64BestEffort({from:String}, 3, 'UTC') AND ts < parseDateTime64BestEffort({to:String}, 3, 'UTC')
-                     AND ${pf.sql})
-             WHERE notEmpty(hits) GROUP BY hits)
-       ARRAY JOIN ${plan.who} AS p GROUP BY p`,
-      { from: chTs(w.fromMs), to: chTs(w.toMs), ...pf.params, ...plan.params },
-    );
-    // Персон не больше 5000 (LIMIT выше), предел — 20000: дойти до него ответ может только
-    // обрезанным, и такие счётчики не выдаются за полные.
-    if (rows.length >= SEARCH_SETTINGS.max_result_rows) throw new Error(`listPersons: ответ активности обрезан на ${rows.length} строках`);
-    for (const r of rows) {
-      const id = plan.persons[Number(r.p) - 1];
-      if (id) events.set(id, { events: Number(r.n), last_ts: String(r.last_ts) });
+    const candidates: Alias[] = [];
+    const boundaries = new Set<number>();
+    for (const p of persons) {
+      for (const a of byPerson.get(p.person_id) ?? []) {
+        const interval = aliasInterval(a, w);
+        if (!interval || isHeld(a)) continue;
+        candidates.push(a);
+        boundaries.add(interval.fromMs);
+        boundaries.add(interval.toMs);
+      }
+    }
+    const pf = aliasPrefilter(candidates);
+    const keys = new Set(candidates.map((a) => aliasColumn(a.kind)));
+    const readActivity = (slice: Window) => {
+      const input = actorEventRows(slice, [...keys], pf.sql, boundaries);
+      // Внутренний GROUP BY — по набору классов (наборов бывает больше, чем персон: 300 uid ×
+      // 300 узлов дают 90 000), внешний раскрывает наборы в персоны (plan.who) и сводит до
+      // персон: строк в ответе не больше, чем персон, и предел max_result_rows с break
+      // (действует только на итог) обрезать их не может.
+      return chQuery<{ p: string | number; n: string | number; last_ts: string }>(
+        `SELECT p, sum(n) AS n, toString(max(last)) AS last_ts
+         FROM (SELECT hits, sum(weight) AS n, max(ts) AS last
+               FROM (SELECT last_seen AS ts, weight, ${plan.hits} AS hits FROM (${input.sql}))
+               WHERE notEmpty(hits) GROUP BY hits)
+         ARRAY JOIN ${plan.who} AS p GROUP BY p`,
+        { ...input.params, ...pf.params, ...plan.params },
+      );
+    };
+    let step = await activityBatchMs(w);
+    for (let fromMs = w.fromMs; fromMs < w.toMs;) {
+      const toMs = Math.min(fromMs + step, w.toMs);
+      let rows;
+      try {
+        rows = await readActivity({ fromMs, toMs });
+      } catch (error) {
+        // При высокой плотности событий даже сутки могут исчерпать память.
+        // Повторяем только неудавшийся интервал, минимальная партия — час.
+        const interval = toMs - fromMs;
+        if (!(error instanceof ClickHouseError && error.code === 241 && interval > 3_600_000)) throw error;
+        step = Math.max(3_600_000, Math.floor(interval / 2));
+        continue;
+      }
+      // Персон не больше 5000 (LIMIT выше), предел — 20000: дойти до него ответ может только
+      // обрезанным, и такие счётчики не выдаются за полные.
+      if (rows.length >= SEARCH_SETTINGS.max_result_rows) throw new Error(`listPersons: ответ активности обрезан на ${rows.length} строках`);
+      for (const r of rows) {
+        const id = plan.persons[Number(r.p) - 1];
+        if (!id) continue;
+        const previous = events.get(id);
+        // Окна читаются от ранних к поздним. У последней непустой партии и последняя метка.
+        events.set(id, { events: (previous?.events ?? 0) + Number(r.n), last_ts: String(r.last_ts) });
+      }
+      fromMs = toMs;
     }
   })() : Promise.resolve();
   const incidentQueries: Promise<void>[] = [];
@@ -149,8 +228,8 @@ export async function listPersons(range: ActorRange | Window, now = Date.now()):
   let chunk: string[] = [], cols: string[] = [], incParams: Record<string, string | number> = {}, sqlBytes = 0;
   for (const p of persons) {
     const own = (byPerson.get(p.person_id) ?? []).filter((a) => ACTOR_KINDS.includes(a.kind));
-    if (!(byPerson.get(p.person_id) ?? []).length) continue;
     let pi = aliasPredicate(own, w, `p${chunk.length}_`, "first_ts");
+    if (pi.sql === "0") continue;
     if (chunk.length && (chunk.length >= PERSONS_PER_QUERY || sqlBytes + pi.sql.length > INCIDENT_SQL_MAX)) {
       incidentChunk(chunk, cols, incParams);
       chunk = []; cols = []; incParams = {}; sqlBytes = 0;
@@ -342,13 +421,13 @@ export async function unboundSubjects(range: ActorRange | Window, limit = 30, no
 export async function unboundSubjectsPage(range: ActorRange | Window, limit = 30, now = Date.now()): Promise<{ rows: UnboundSubject[]; more: boolean }> {
   const w = clampWindow(typeof range === "string" ? rangeWindow(range, now) : range);
   const pool = Math.max(limit * 3, 30);
+  const input = actorEventRows(w, ["actor_name", "source"], "actor_name != '' AND actor_kind != 'system'", []);
   const [top, aliases] = await Promise.all([
     chQuery<{ actor_name: string; count: string | number; first_ts: string; last_ts: string; sources: string[] }>(
-      `SELECT actor_name, count() AS count, toString(min(ts)) AS first_ts, toString(max(ts)) AS last_ts, groupUniqArray(5)(source) AS sources
-       FROM events WHERE ts >= parseDateTime64BestEffort({from:String}, 3, 'UTC') AND ts < parseDateTime64BestEffort({to:String}, 3, 'UTC')
-         AND actor_name != '' AND actor_kind != 'system'
+      `SELECT actor_name, sum(weight) AS count, toString(min(first_seen)) AS first_ts, toString(max(last_seen)) AS last_ts, groupUniqArray(5)(source) AS sources
+       FROM (${input.sql})
        GROUP BY actor_name ORDER BY count DESC LIMIT {limit:UInt32}`,
-      { from: chTs(w.fromMs), to: chTs(w.toMs), limit: pool },
+      { ...input.params, limit: pool },
     ),
     allAliases(),
   ]);

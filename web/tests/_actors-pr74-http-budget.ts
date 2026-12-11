@@ -50,6 +50,7 @@ export function captureActorReads(t: TestContext, fixture: ActivityFixture) {
     requests.push({ sql, uriBytes: Buffer.byteLength(url.pathname + url.search, "utf8"), urlFields, formFields });
     if (/\bFROM identity_aliases\b/.test(sql)) return rows(aliases);
     if (/\bFROM identities\b/.test(sql)) return rows(persons);
+    if (sql.includes("FROM system.parts")) return rows([{ raw_rows: 0 }]);
     if (/\bFROM events\b/.test(sql)) return rows([]);
     if (/\bFROM incidents_current\b/.test(sql)) {
       const columns = [...sql.matchAll(/\bAS (i\d+)\b/g)];

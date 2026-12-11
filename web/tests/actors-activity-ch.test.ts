@@ -32,7 +32,7 @@ test("listPersons: 200+ алиасов и 100 персон — один прох
     const url = new URL(input instanceof Request ? input.url : String(input));
     url.searchParams.set("database", database);
     const sql = String(init?.body ?? "");
-    if (/FROM events/.test(sql) && /GROUP BY hits/.test(sql)) {
+    if (sql.startsWith("SELECT") && /FROM events/.test(sql) && /GROUP BY hits|GROUP BY actor_name ORDER BY count/.test(sql)) {
       captured.push({ sql, params: Object.fromEntries([...url.searchParams].filter(([k]) => k.startsWith("param_")).map(([k, v]) => [k.slice(6), v])) });
     }
     return nativeFetch(url, init);
@@ -121,6 +121,32 @@ test("listPersons: 200+ алиасов и 100 персон — один прох
     assert.equal(big.events, 60 + 50 + 40 + 50 + 10 + 2, "big: регистр, интервалы, «dual» один раз, удержанный не считается");
     assert.equal(list.find((p) => p.person_id === "hot")!.events, 60000);
     assert.deepEqual([list.find((p) => p.person_id === "shared-a")!.events, list.find((p) => p.person_id === "shared-b")!.events], [1, 1], "одно значение — обеим персонам");
+
+    const hour = 3_600_000;
+    const start = Math.floor((now - 5 * DAY) / hour) * hour + 500;
+    const end = start + 3 * hour;
+    const times = [start - 1, start, start + hour, start + hour, end - 1, end];
+    await ch().chCommand(`INSERT INTO events (ts, actor_name, actor_kind, source) FORMAT JSONEachRow\n${json([
+      ...times.map((ts, i) => ({ ts: at(ts), actor_name: "ownerless", actor_kind: "user", source: i % 2 ? "a" : "b" })),
+      { ts: at(start), actor_name: "ownerless", actor_kind: "system", source: "hidden" },
+    ])}`);
+    // Проекция для субъектов не должна перехватывать обычный count() по источнику.
+    const plainCount = "SELECT count() AS n FROM events WHERE source = {source:String}";
+    const [count] = await ch().chQuery<{ n: string }>(plainCount, { source: "fixture.hot" });
+    assert.equal(Number(count.n), 60000);
+    const countPlan = await ch().chQuery<{ explain: string }>(`EXPLAIN ${plainCount}`, { source: "fixture.hot" });
+    assert.doesNotMatch(countPlan.map((r) => r.explain).join("\n"), /p_actor_hour/);
+
+    const unbound = await actors().unboundSubjectsPage({ fromMs: start, toMs: end });
+    const row = unbound.rows.find((r) => r.actor_name === "ownerless");
+    assert.ok(row);
+    assert.deepEqual({ ...row, sources: row.sources.sort() }, {
+      actor_name: "ownerless", count: 4, first_ts: at(start), last_ts: at(end - 1), sources: ["a", "b"],
+    });
+    for (const query of [q, captured.at(-1)!]) {
+      const plan = await ch().chQuery<{ explain: string }>(`EXPLAIN ${query.sql}`, query.params);
+      assert.match(plan.map((r) => r.explain).join("\n"), /p_actor_hour/, "полные часы читаются из проекции");
+    }
 
     // Отсечения по idx_actor_keys при сотнях значений нет: у bloom_filter(0.01) группа
     // гранул «может содержать» хотя бы одно из n значений с вероятностью 1 − 0,99ⁿ
