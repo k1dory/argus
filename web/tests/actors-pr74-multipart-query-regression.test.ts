@@ -40,6 +40,7 @@ test("PR #74: multipart не понижает допустимый размер 
     assert.ok(Buffer.byteLength(url.pathname + url.search) <= 1024 * 1024, "URI также должен оставаться допустимым");
     if (/\bFROM identity_aliases\b/.test(sql)) return rows(aliases);
     if (/\bFROM identities\b/.test(sql)) return rows(persons);
+    if (sql.includes("FROM system.parts")) return rows([{ raw_rows: 0 }]);
     if (/\bFROM events\b/.test(sql)) return rows([]);
     if (/\bFROM incidents_current\b/.test(sql)) {
       incidentQueries++;

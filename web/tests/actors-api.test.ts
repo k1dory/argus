@@ -400,7 +400,7 @@ test("список персон: один проход по ключам стр�
   assert.match(ev.sql, /transform\(lowerUTF8\(actor_name\), \{ap_k1:Array\(String\)\}/, "поиск по ключу строки");
   assert.ok((ev.params.get("param_ap_k1") ?? "").includes("'project_7_bot'"), "значения алиасов — массивом-параметром");
   // Предфильтр в WHERE: без него поиск шёл бы по всему окну (100+ млн строк за 7 суток).
-  assert.match(ev.sql, /WHERE ts >= [\s\S]* AND hasAny\(\[actor_name, lowerUTF8\(actor_name\), src_ip, lowerUTF8\(node\)\], \{pf_keys:Array\(String\)\}\)/, "мало значений — предфильтр по индексу ключей алиасов");
+  assert.match(ev.sql, /WITH hasAny\(\[actor_name, lowerUTF8\(actor_name\), src_ip, lowerUTF8\(node\)\], \{pf_keys:Array\(String\)\}\)/, "мало значений — предфильтр по индексу ключей алиасов");
   const allVals = [...ev.params.entries()].map(([, v]) => v).join(" ");
   assert.ok(allVals.includes("'project_7_bot'"));
   assert.ok(!allVals.includes("held_bot"), "удержанный алиас не фильтрует и не считается");
@@ -411,6 +411,32 @@ test("список персон: один проход по ключам стр�
   assert.equal(petrov.incidents, 1);
   assert.equal(petrov.last_ts, "2026-10-24 11:00:00.000");
   assert.equal(petrov.aliases, 4, "удержанный алиас в счётчике алиасов есть");
+});
+
+test("большой архив без проекции: смежные сутки, сумма событий и последняя активность", async (t) => {
+  const { listPersons } = require("../src/lib/actors") as typeof import("../src/lib/actors"); // eslint-disable-line @typescript-eslint/no-require-imports -- после моков
+  const nativeFetch = globalThis.fetch;
+  const windows: string[][] = [];
+  t.mock.method(globalThis, "fetch", async (input: URL | string | Request, init?: RequestInit) => {
+    const sql = String(init?.body);
+    if (sql.includes("FROM system.parts")) return rows([{ raw_rows: "1000000000" }]);
+    if (sql.includes("GROUP BY hits")) {
+      const params = new URL(String(input)).searchParams;
+      windows.push([params.get("param_from")!, params.get("param_to")!]);
+      if (windows.length === 2) return new Response("Code: 241. DB::Exception: Memory limit exceeded", { status: 500 });
+      return rows([{ p: 1, n: 2, last_ts: windows.at(-1)![0] }]);
+    }
+    return nativeFetch(input, init);
+  });
+  const result = await listPersons({ fromMs: Date.parse("2026-10-25T01:00Z"), toMs: Date.parse("2026-10-27T02:00Z") });
+  assert.deepEqual(windows, [
+    ["2026-10-25 01:00:00.000", "2026-10-26 01:00:00.000"],
+    ["2026-10-26 01:00:00.000", "2026-10-27 01:00:00.000"],
+    ["2026-10-26 01:00:00.000", "2026-10-26 13:00:00.000"],
+    ["2026-10-26 13:00:00.000", "2026-10-27 01:00:00.000"],
+    ["2026-10-27 01:00:00.000", "2026-10-27 02:00:00.000"],
+  ]);
+  assert.equal(result.find((p) => p.events === 8)?.last_ts, windows[4][0]);
 });
 
 test("DELETE алиаса: valid_to = сейчас новой версией, 204; нет действующего — 404; роли", async () => {

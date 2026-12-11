@@ -64,6 +64,7 @@ for (const count of [100, 1000]) {
       if (/\bFROM incidents_current\b/.test(sql)) {
         return rows([Object.fromEntries([...sql.matchAll(/\bAS (i\d+)\b/g)].map((match) => [match[1], 0]))]);
       }
+      if (sql.includes("FROM system.parts")) return rows([{ raw_rows: 0 }]);
       if (/\bFROM events\b/.test(sql)) return rows([]);
       assert.fail(`неожиданный запрос: ${sql.slice(0, 100)}`);
     });
