@@ -130,6 +130,13 @@ test("listPersons: 200+ алиасов и 100 персон — один прох
       ...times.map((ts, i) => ({ ts: at(ts), actor_name: "ownerless", actor_kind: "user", source: i % 2 ? "a" : "b" })),
       { ts: at(start), actor_name: "ownerless", actor_kind: "system", source: "hidden" },
     ])}`);
+    // Проекция для субъектов не должна перехватывать обычный count() по источнику.
+    const plainCount = "SELECT count() AS n FROM events WHERE source = {source:String}";
+    const [count] = await ch().chQuery<{ n: string }>(plainCount, { source: "fixture.hot" });
+    assert.equal(Number(count.n), 60000);
+    const countPlan = await ch().chQuery<{ explain: string }>(`EXPLAIN ${plainCount}`, { source: "fixture.hot" });
+    assert.doesNotMatch(countPlan.map((r) => r.explain).join("\n"), /p_actor_hour/);
+
     const unbound = await actors().unboundSubjectsPage({ fromMs: start, toMs: end });
     const row = unbound.rows.find((r) => r.actor_name === "ownerless");
     assert.ok(row);

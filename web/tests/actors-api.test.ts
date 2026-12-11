@@ -69,7 +69,7 @@ globalThis.fetch = (async (url: URL | string, init?: RequestInit) => {
     const nos = [...new Set((p.get("param_ap_ow") ?? "[]").slice(1, -1).split(",").filter(Boolean))];
     return rows(nos.map((no) => ({ p: no, n: "2", last_ts: "2026-10-24 11:00:00.000" })));
   }
-  if (sql.includes("countIf(")) {
+  if (sql.includes("countIf(") && sql.includes("FROM incidents_current")) {
     // Список персон: на персону — e<j>/l<j> или i<j>; отвечаем по именам колонок из SQL.
     const out: Record<string, string> = {};
     for (const m of sql.matchAll(/AS ([eli]\d+)/g)) out[m[1]] = m[1].startsWith("e") ? "2" : m[1].startsWith("i") ? "1" : "2026-10-24 11:00:00.000";

@@ -107,15 +107,15 @@ function actorEventRows(w: Window, keys: string[], filter: string, boundaries: I
   };
   const selects: string[] = [];
   if (params.lastHour - params.firstHour > rawHours.size) {
-    selects.push(`SELECT ${keyList}, count() AS weight, min(ts) AS first_seen, max(ts) AS last_seen
-      FROM events WHERE ${hour} >= {firstHour:Int64} AND ${hour} < {lastHour:Int64}
-      AND ${hour} NOT IN {rawHours:Array(Int64)} AND candidate GROUP BY ${changesWithinWindow ? `${hour}, ` : ""}${keyList}`);
+    selects.push(`SELECT ${keyList}, countIf(ts = ts) AS weight, min(ts) AS first_seen, max(ts) AS last_seen
+      FROM events WHERE event_hour >= {firstHour:Int64} AND event_hour < {lastHour:Int64}
+      AND event_hour NOT IN {rawHours:Array(Int64)} AND candidate GROUP BY ${changesWithinWindow ? "event_hour, " : ""}${keyList}`);
   }
   if (rawHours.size || !selects.length) {
     selects.push(`SELECT ${keyList}, toUInt64(1) AS weight, ts AS first_seen, ts AS last_seen
-      FROM events WHERE ts >= ${from} AND ts < ${to} AND ${hour} IN {rawHours:Array(Int64)} AND candidate`);
+      FROM events WHERE ts >= ${from} AND ts < ${to} AND event_hour IN {rawHours:Array(Int64)} AND candidate`);
   }
-  return { sql: `WITH ${filter} AS candidate ${selects.join(" UNION ALL ")}`, params };
+  return { sql: `WITH ${filter} AS candidate, ${hour} AS event_hour ${selects.join(" UNION ALL ")}`, params };
 }
 
 const DAY_MS = 86_400_000;
