@@ -9,11 +9,13 @@ import {
   assignIncidentAction,
   setIncidentStatusAction,
   takeIncidentAction,
+  unassignIncidentAction,
 } from "@/lib/incident-actions";
 import { INCIDENT_STATUSES } from "@/lib/shared/incidents";
 import { closureReasonError, DISPOSITIONS, OPS_ACTIONS, OPS_CAUSES, OPS_URGENCY, SEVERITY_LABELS } from "@/lib/shared/closure-label";
 import { ATTACK_OTHER, ATTACK_TACTICS, type AttackFormOptions } from "@/lib/shared/attack";
 import { Button } from "@/components/ui/button";
+import { ConfirmActionForm } from "@/components/console/action-form";
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field";
 
 const initial: FormState = { error: null };
@@ -57,6 +59,20 @@ function AssignForm({ incidentId, owner, users }: { incidentId: string; owner: s
     </Field></FieldGroup>
     <Result state={state} />
   </form>;
+}
+
+/** Снять ответственного (администратор) или отказаться от своего инцидента. */
+function UnassignForm({ incidentId, owner, mine }: { incidentId: string; owner: string; mine: boolean }) {
+  return <ConfirmActionForm
+    action={unassignIncidentAction}
+    title={mine ? "Отказаться от инцидента?" : `Снять ответственного ${owner}?`}
+    description="Инцидент вернётся в очередь без ответственного: «в работе», «ждёт ответственного» и «наблюдение» станут «новым», эскалация сохранится. Срок первой реакции не сбрасывается."
+    confirmLabel={mine ? "Отказаться" : "Снять"}
+    successText={mine ? "Вы больше не ответственный" : "Ответственный снят"}
+  >
+    <input type="hidden" name="incident_id" value={incidentId} />
+    <Button type="submit" variant="outline">{mine ? "Отказаться от инцидента" : "Снять ответственного"}</Button>
+  </ConfirmActionForm>;
 }
 
 const selectClass = "h-10 w-full border border-border bg-[var(--surface-deep)] px-2 text-sm";
@@ -233,6 +249,7 @@ export function IncidentStatusForm({ incidentId, status, ops, attack, owner, cur
     {!open && !state.warning && <p className="text-sm text-muted-foreground">Инцидент завершён. Дополнительные сведения можно добавить в досье.</p>}
     {open && !takeInHeader && (!owner || mine && status !== "in_progress") && <TakeForm incidentId={incidentId} />}
     {open && isAdmin && <AssignForm incidentId={incidentId} owner={owner} users={users} />}
+    {open && owner && (isAdmin || mine) && <UnassignForm incidentId={incidentId} owner={owner} mine={mine} />}
     {open && mine && status !== "new" && status !== "waiting_owner" && <StatusForm key={status} incidentId={incidentId} status={status} ops={ops} attack={attack} exceptions={exceptions} blind={blind} state={state} action={action} pending={pending} />}
     {open && !mine && owner && !isAdmin && <p className="text-xs text-muted-foreground">Статус меняет ответственный: {owner}.</p>}
   </div>;

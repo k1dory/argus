@@ -1,9 +1,10 @@
 "use client";
 
 import { useActionState, useEffect, useState } from "react";
-import { KeyRound, Trash2, UserPlus } from "lucide-react";
+import { KeyRound, Mail, Trash2, UserPlus } from "lucide-react";
 import { toast } from "sonner";
-import { createUserAction, deleteUserAction, resetUserPasswordAction, type CreateUserState } from "@/lib/user-actions";
+import { createUserAction, deleteUserAction, resetUserPasswordAction, setUserEmailAction, type CreateUserState } from "@/lib/user-actions";
+import { EMAIL_MAX } from "@/lib/shared/contacts";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -103,5 +104,26 @@ export function DeleteUserButton({ name }: { name: string }) {
         <span className="sr-only">Удалить</span>
       </Button>
     </ConfirmActionForm>
+  );
+}
+
+/** Адрес для личных уведомлений сотрудника (правит администратор). */
+export function UserEmailForm({ name, email }: { name: string; email: string }) {
+  const [state, action, pending] = useActionState(setUserEmailAction, initial);
+  useEffect(() => {
+    if (state.error) toast.error(state.error);
+    else if (state.ok) toast.success(`Адрес ${name} сохранён`);
+  }, [state, name]);
+  const id = `email-${name}`;
+  return (
+    <form action={action} className="mt-1.5 flex flex-wrap items-center gap-2" aria-busy={pending || undefined}>
+      <input type="hidden" name="name" value={name} />
+      <Label htmlFor={id} className="sr-only">Почта {name}</Label>
+      <Input id={id} name="email" type="email" defaultValue={email} maxLength={EMAIL_MAX} placeholder="почта для уведомлений" className="h-8 w-64 px-2 text-[13px]" />
+      <Button type="submit" variant="ghost" size="sm" disabled={pending} title={`Сохранить почту ${name}`}>
+        <Mail strokeWidth={1.5} />
+        {pending ? "Сохраняю…" : "Сохранить"}
+      </Button>
+    </form>
   );
 }

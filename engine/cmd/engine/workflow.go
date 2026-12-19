@@ -17,7 +17,7 @@ import (
 type workflowRequest struct {
 	Actor  string `json:"actor"`
 	Role   string `json:"role"`
-	Kind   string `json:"kind"` // take | assign | status
+	Kind   string `json:"kind"` // take | assign | unassign | status
 	Status string `json:"status"`
 	Owner  string `json:"owner"`
 	Reason string `json:"reason"`
@@ -86,6 +86,26 @@ func workflowDecision(inc *incidents.Incident, in workflowRequest) (status, owne
 			return incidents.StatusNew, in.Owner, nil
 		}
 		return incidents.StatusWaitingOwner, in.Owner, nil
+	case "unassign":
+		// Снять ответственного может администратор или сам ответственный
+		// (отказ от инцидента). Инцидент возвращается в очередь без владельца:
+		// «в работе», «ждёт ответственного» и «наблюдение» без человека не имеют
+		// смысла и становятся «новым». Эскалация остаётся: это решение о
+		// важности, а не о том, кто разбирает, и автоматика не должна
+		// эскалировать его повторно (Sweep не трогает escalated).
+		if inc.Owner == "" {
+			return "", "", workflowUserError("у инцидента нет ответственного")
+		}
+		if in.Role != "admin" && inc.Owner != in.Actor {
+			return "", "", workflowUserError("снять ответственного может администратор или сам ответственный")
+		}
+		if utf8.RuneCountInString(strings.TrimSpace(in.Reason)) > 2000 {
+			return "", "", workflowUserError("причина длиннее 2000 символов")
+		}
+		if inc.Status == incidents.StatusEscalated {
+			return incidents.StatusEscalated, "", nil
+		}
+		return incidents.StatusNew, "", nil
 	case "status":
 		if inc.Owner != in.Actor || inc.Status == incidents.StatusNew || inc.Status == incidents.StatusWaitingOwner {
 			return "", "", workflowUserError("сначала возьмите инцидент на себя")
@@ -129,6 +149,7 @@ func (e *engine) transitionIncident(ctx context.Context, id string, in workflowR
 		return workflowResult{}, err
 	}
 	result := workflowResult{IncidentStateEvent: event}
+	e.personalTransition(inc, in, status, owner)
 	// Без исключений сохраняем прежний ответ. Пустой массив означает,
 	// что исключения запрошены, но ни одно не подтверждено.
 	if len(in.Exceptions) > 0 {

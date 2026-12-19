@@ -166,6 +166,7 @@ export function nextAction(inc: { status: string; owner: string }, user: string,
 export function changeVerb(kind: string, status: string): string {
   if (kind === "take") return "взял в работу";
   if (kind === "assign") return "назначил";
+  if (kind === "unassign") return "снял ответственного";
   if (kind === "auto_close") return "закрыто автоматически";
   if (status === "false_positive") return "закрыл как ложное";
   if (status === "closed") return "закрыл";

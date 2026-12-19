@@ -17,10 +17,10 @@ import { RespondModeForm } from "@/components/console/respond-mode-form";
 import { muteRuleAction } from "@/lib/actions";
 import { mutedRulesList } from "@/lib/queries";
 import { APP_VERSION } from "@/lib/version";
-import { auditTail, incidentGet, licenseStats, listExceptions, respondStatus, responseLog, RESPOND_MODES, type RespondStatus } from "@/lib/argus-queries";
+import { auditTail, incidentGet, licenseStats, userEmails, listExceptions, respondStatus, responseLog, RESPOND_MODES, type RespondStatus } from "@/lib/argus-queries";
 import { removeExceptionAction, unblockIpFormAction } from "@/lib/incident-actions";
 import { excludeIpAction, revokeExclusionAction } from "@/lib/respond-actions";
-import { CreateUserForm, DeleteUserButton, ResetPasswordButton } from "@/components/console/users-form";
+import { CreateUserForm, DeleteUserButton, ResetPasswordButton, UserEmailForm } from "@/components/console/users-form";
 import { ActionForm, ConfirmActionForm } from "@/components/console/action-form";
 import { safeQuery } from "@/lib/clickhouse";
 import { wazuhEnabled } from "@/lib/integrations";
@@ -139,6 +139,8 @@ function AccountTab({ session, totpEnabled }: { session: Session; totpEnabled: b
 async function UsersTab({ session }: { session: Session }) {
   const isAdmin = session.role === "admin";
   const users = await listUsers();
+  // Адреса для личных уведомлений видит и правит только администратор.
+  const contacts = isAdmin ? await safeQuery(() => userEmails()) : null;
   return (
     <div className="max-w-3xl space-y-6">
       <Panel label="Пользователи и роли" meta={isAdmin ? `${fmtNum(users.length)} · управляет администратор` : ROLE_LABELS[session.role]}>
@@ -155,6 +157,7 @@ async function UsersTab({ session }: { session: Session }) {
                 <span className="mt-0.5 block text-[12px] text-muted-foreground">
                   {[`с ${formatTs(u.createdAt, "date")}`, u.totp ? "2FA включена" : null, u.builtin ? "встроенная учётная запись" : null, u.sso ? "корпоративный вход" : null].filter(Boolean).join(" · ")}
                 </span>
+                {contacts?.ok && u.role !== "viewer" && <UserEmailForm name={u.name} email={contacts.data[u.name] ?? ""} />}
               </span>
               {isAdmin && u.name !== session.user && !u.builtin && !u.sso && (
                 <span className="flex items-center gap-1">
@@ -171,6 +174,13 @@ async function UsersTab({ session }: { session: Session }) {
             <li><span className="text-foreground">Аналитик</span> — отработка инцидентов, заглушение правил, агенты и группы Wazuh.</li>
             <li><span className="text-foreground">Администратор</span> — пользователи, правила, конфигурация агентов, перезапуск менеджера.</li>
           </ul>
+        )}
+        {contacts && (
+          <p className="mt-4 text-[13px] text-muted-foreground">
+            {contacts.ok
+              ? "Почта — для личных писем ARGUS по инцидентам, где сотрудник ответственный: назначение, снятие, новые события. Без адреса писем нет."
+              : "Адреса для уведомлений временно недоступны."}
+          </p>
         )}
         <p className="mt-4 text-[13px] text-muted-foreground">Пользователи корпоративного входа (sso:…) здесь не хранятся: роль приходит из их групп при входе.</p>
       </Panel>

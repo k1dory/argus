@@ -302,7 +302,7 @@ export type WorkflowException = Pick<ExceptionRow, "field" | "value">;
 
 /** При закрытии с исключениями возвращает только подтверждённые движком поля. */
 export async function incidentTransition(input: {
-  id: string; kind: "take" | "assign" | "status"; status?: IncidentStatus; owner?: string; reason?: string; actor: string; role: "viewer" | "analyst" | "admin";
+  id: string; kind: "take" | "assign" | "unassign" | "status"; status?: IncidentStatus; owner?: string; reason?: string; actor: string; role: "viewer" | "analyst" | "admin";
   /** Ответ человека — только при завершении; движок отклонит переход без него. */
   label?: ClosureLabel;
   exceptions?: WorkflowException[];
@@ -328,6 +328,21 @@ export async function incidentTransition(input: {
   if (!Array.isArray(fields) || fields.some((field) => typeof field !== "string" || !requested.has(field))
     || new Set(fields).size !== fields.length) return [];
   return fields;
+}
+
+/** Адреса сотрудников для личных уведомлений движка (console_user_contacts, 0044):
+ *  имя пользователя консоли → email. Снятые (пустые) не возвращаются. */
+export async function userEmails(): Promise<Record<string, string>> {
+  const rows = await chQuery<{ name: string; email: string }>(
+    `SELECT name, argMax(email, updated_at) AS email FROM console_user_contacts GROUP BY name HAVING email != ''`);
+  return Object.fromEntries(rows.map((r) => [r.name, r.email]));
+}
+
+/** Записать или снять (пустая строка) адрес сотрудника. Синхронная вставка:
+ *  администратор сразу видит сохранённое значение. */
+export async function setUserEmail(name: string, email: string, by: string): Promise<void> {
+  await chCommand(`INSERT INTO console_user_contacts (name, email, updated_by) SELECT {name:String}, {email:String}, {by:String}`,
+    { name, email, by }, { async_insert: 0 });
 }
 
 export type IncidentComment = {

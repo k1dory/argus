@@ -27,6 +27,8 @@ export type QueryMocks = {
   incidentCommentExists: (id: string, commentId: string) => Promise<boolean>;
   deactivateException: (...args: unknown[]) => Promise<void>;
   incidentTransition: typeof import("../src/lib/argus-queries").incidentTransition;
+  userEmails: () => Promise<Record<string, string>>;
+  setUserEmail: (name: string, email: string, by: string) => Promise<void>;
   setRespondMode: (...args: unknown[]) => Promise<void>;
   /** Запросы маршрутов API к ClickHouse (сессии разбора): по умолчанию — пусто. */
   chQuery: (sql: string, params?: Record<string, string | number>) => Promise<Record<string, unknown>[]>;
@@ -146,6 +148,8 @@ export function installNextMocks(): Mocks {
     incidentCommentExists: async () => false,
     deactivateException: async () => undefined,
     incidentTransition: async () => undefined,
+    userEmails: async () => ({}),
+    setUserEmail: async () => undefined,
     setRespondMode: async () => undefined,
     chQuery: async () => [],
     incidentComments: async () => [],

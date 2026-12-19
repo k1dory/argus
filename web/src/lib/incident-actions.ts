@@ -177,6 +177,33 @@ export async function assignIncidentAction(_prev: FormState, formData: FormData)
   return { error: null, ok: true };
 }
 
+/** Снять ответственного: администратор — с любого открытого инцидента, аналитик —
+ *  только с себя (отказаться). Инцидент возвращается в очередь без владельца;
+ *  статус решает движок (эскалация остаётся, остальное — «новый»). */
+export async function unassignIncidentAction(formData: FormData): Promise<FormState> {
+  const a = await authorize("analyst");
+  if (!a.ok) return { error: a.error };
+  const s = a.session;
+  const id = String(formData.get("incident_id") ?? "");
+  const reason = String(formData.get("reason") ?? "").trim();
+  if (!INCIDENT_ID_RE.test(id)) return { error: "Некорректный идентификатор инцидента" };
+  if (reason.length > 2000) return { error: "Причина длиннее 2000 символов" };
+  try {
+    const inc = await incidentGet(id);
+    if (!inc) return { error: "Инцидент не найден" };
+    if (FINAL_STATUSES.has(inc.status)) return { error: "Инцидент уже завершён" };
+    if (!inc.owner) return { error: "У инцидента нет ответственного" };
+    if (s.role !== "admin" && inc.owner !== s.user) return { error: "Снять ответственного может администратор или сам ответственный" };
+    await incidentTransition({ id, kind: "unassign", actor: s.user, role: s.role, ...(reason ? { reason } : {}) });
+    await audit(s.user, "incident.unassign", id, `${inc.owner} → без ответственного${inc.owner === s.user ? " (отказ)" : ""}${reason ? ` · ${reason}` : ""}`);
+  } catch (err) {
+    if (err instanceof IncidentWorkflowError) return { error: err.message };
+    return { error: shortError("incident.unassign", err) };
+  }
+  refreshIncident(id);
+  return { error: null, ok: true };
+}
+
 export async function addIncidentCommentAction(_prev: FormState, formData: FormData): Promise<FormState> {
   const a = await authorize("analyst");
   if (!a.ok) return { error: a.error };
@@ -333,7 +360,7 @@ export async function reopenTriageAction(_prev: FormState, formData: FormData): 
 
 /**
  * Групповое действие над открытыми инцидентами одной подсети группы сканов:
- * взять в работу, назначить (администратор) или завершить с меткой. Форма передаёт
+ * взять в работу, назначить или снять ответственного (администратор) или завершить с меткой. Форма передаёт
  * показанный состав (список incident_id) и условия очереди, при которых он показан;
  * сервер пересчитывает группу при тех же условиях и выполняет действие, только если
  * состав совпал. Иначе — ничего, «группа изменилась». Группа не меньше страницы
@@ -342,7 +369,7 @@ export async function reopenTriageAction(_prev: FormState, formData: FormData): 
  */
 export async function scanGroupAction(_prev: FormState, formData: FormData): Promise<FormState> {
   const op = String(formData.get("op") ?? "");
-  const a = await authorize(op === "assign" ? "admin" : "analyst");
+  const a = await authorize(op === "assign" || op === "unassign" ? "admin" : "analyst");
   if (!a.ok) return { error: a.error };
   const s = a.session;
   const subnet = String(formData.get("subnet") ?? "");
@@ -373,7 +400,7 @@ export async function scanGroupAction(_prev: FormState, formData: FormData): Pro
     label = parsed;
   } else if (op === "assign") {
     if (!owner || owner.length > 120) return { error: "Выберите ответственного" };
-  } else if (op !== "take") {
+  } else if (op !== "take" && op !== "unassign") {
     return { error: "Неизвестное действие" };
   }
   let done = 0, skipped = 0;
@@ -400,6 +427,10 @@ export async function scanGroupAction(_prev: FormState, formData: FormData): Pro
           await incidentTransition({ id, kind: "status", status: status as "closed" | "false_positive", reason, actor: s.user, role: s.role, label });
           await audit(s.user, "incident.status", id, `${inc.status} → ${status} · ${s.user} · ${closureLabelText(label!)} · группа ${subnet} · ${reason}`);
         }
+      } else if (op === "unassign") {
+        if (!inc.owner) { skipped++; continue; }
+        await incidentTransition({ id, kind: "unassign", actor: s.user, role: s.role });
+        await audit(s.user, "incident.unassign", id, `${inc.owner} → без ответственного (группа ${subnet})`);
       } else {
         if (inc.owner === owner) { skipped++; continue; }
         await incidentTransition({ id, kind: "assign", owner, actor: s.user, role: s.role });
@@ -414,5 +445,6 @@ export async function scanGroupAction(_prev: FormState, formData: FormData): Pro
     return { error: `${shortError("incident.group", err)} (выполнено ${done})` };
   }
   revalidatePath("/incidents");
-  return { error: null, ok: true, message: `выполнено ${done}${skipped ? `, пропущено ${skipped} (чужие или уже назначенные)` : ""}` };
+  const why = op === "unassign" ? "без ответственного" : "чужие или уже назначенные";
+  return { error: null, ok: true, message: `выполнено ${done}${skipped ? `, пропущено ${skipped} (${why})` : ""}` };
 }

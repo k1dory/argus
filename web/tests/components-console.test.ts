@@ -449,6 +449,13 @@ test("incident-status-form: взять/назначить без владель�
   assert.doesNotMatch(noone, /Выберите сотрудника/, "без кандидатов — одна строка вместо неактивного выбора");
   assert.match(stripTags(html(h(statusForm.IncidentStatusForm, { incidentId: "INC-7", status: "closed", owner: "analyst1", currentUser: "analyst1", isAdmin: false, users, exceptions }))), /Инцидент завершён/);
   assert.match(stripTags(html(h(statusForm.IncidentStatusForm, { incidentId: "INC-7", status: "in_progress", owner: "admin", currentUser: "analyst1", isAdmin: false, users, exceptions }))), /Статус меняет ответственный: admin/);
+  // Снять ответственного: администратор — с любого, ответственный — отказаться, чужой аналитик — нет.
+  const props = { incidentId: "INC-7", status: "in_progress", owner: "analyst1", users, exceptions };
+  assert.match(stripTags(html(h(statusForm.IncidentStatusForm, { ...props, currentUser: "admin", isAdmin: true }))), /Снять ответственного/);
+  assert.match(stripTags(html(h(statusForm.IncidentStatusForm, { ...props, currentUser: "analyst1", isAdmin: false }))), /Отказаться от инцидента/);
+  assert.doesNotMatch(stripTags(html(h(statusForm.IncidentStatusForm, { ...props, currentUser: "analyst2", isAdmin: false }))), /Снять ответственного|Отказаться/);
+  assert.doesNotMatch(stripTags(html(h(statusForm.IncidentStatusForm, { ...props, owner: "", status: "new", currentUser: "admin", isAdmin: true }))), /Снять ответственного/);
+  assert.doesNotMatch(stripTags(html(h(statusForm.IncidentStatusForm, { ...props, status: "closed", currentUser: "admin", isAdmin: true }))), /Снять ответственного/);
   assert.match(stripTags(html(h(statusForm.CommentForm, { incidentId: "INC-7" }))), /запис|комментар/i);
 });
 

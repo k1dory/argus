@@ -121,6 +121,9 @@ func (e *engine) saveCycle(ctx context.Context, rows, created, updated []*incide
 				}
 				if w.respond {
 					respond = append(respond, inc)
+					if !w.created {
+						e.personalEngine(inc, "новые события")
+					}
 				}
 			}
 		}
@@ -185,6 +188,8 @@ func (e *engine) recordTransitions(ctx context.Context, saved []*incidents.Incid
 			if _, err := e.ch.AppendIncidentState(ctx, inc.IncidentID, "argus-engine", "auto_close", inc.Status, inc.Owner, "Закрыто автоматикой по правилу "+inc.RuleID, store.ClosureLabel{}); err != nil {
 				e.m.stateWriteErrors.Add(1)
 				slog.Error("incident auto-close state", "id", inc.IncidentID, "err", err)
+			} else {
+				e.personalEngine(inc, "закрыт автоматически")
 			}
 		}
 		if engineClosed[inc.IncidentID] && inc.Status == incidents.StatusEscalated {
@@ -197,6 +202,7 @@ func (e *engine) recordTransitions(ctx context.Context, saved []*incidents.Incid
 				slog.Error("incident auto-escalate state", "id", inc.IncidentID, "err", err)
 				continue
 			}
+			e.personalEngine(inc, "эскалирован автоматически")
 			e.hooks.Notify(webhook.EventEscalated, inc)
 		}
 	}

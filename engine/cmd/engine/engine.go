@@ -76,6 +76,7 @@ type engine struct {
 	tg           *notify.Telegram
 	mail         *notify.Email
 	agg          *notify.Aggregator
+	personal     *personalNotifier   // nil — SMTP не настроен: личных писем ответственным нет
 	hooks        *webhook.Dispatcher // nil — исходящие вебхуки не настроены
 	resp         *respond.Responder
 	acfg         analyst.Config
@@ -343,6 +344,11 @@ func newEngine(ctx context.Context, dirs ruleSet, rs []*rules.Rule, acfg analyst
 		absence:   eval.NewAbsenceState(0),
 	}
 	e.rules.Store(&rs)
+	if ch != nil {
+		em := acfg.Notify.Email
+		e.personal = newPersonalNotifier(notify.NewPersonalEmail(em.Host, em.Port, em.From, em.User, em.Password, em.StartTLS, personalPerMinute),
+			os.Getenv("ARGUS_CONSOLE_URL"), ch.UserEmails)
+	}
 	var identStore identity.Store
 	if ch != nil {
 		identStore = ch
@@ -662,6 +668,7 @@ func (e *engine) loop(ctx context.Context, poll time.Duration) {
 		e.checkDisks(cctx, time.Now())
 		e.flushRulesEvents(cctx)
 		e.flushDigests(cctx)
+		e.flushPersonal(cctx)
 		span.SetAttributes(attribute.Int("argus.rules", len(rs)), attribute.Int("argus.events.polled", polled), attribute.Int("argus.buffer.events", len(buffer)))
 		telemetry.End(span, err)
 		go e.expireBlocks(context.WithoutCancel(ctx), time.Now())

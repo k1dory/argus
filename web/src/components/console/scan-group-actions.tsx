@@ -54,6 +54,7 @@ export function ScanGroupActions({ subnet, ids, filter, attack, isAdmin, users }
   const [takeState, takeAction, taking] = useActionState(scanGroupAction, initial);
   const [assignState, assignAction, assigning] = useActionState(scanGroupAction, initial);
   const [closeState, closeAction, closing] = useActionState(scanGroupAction, initial);
+  const [unassignState, unassignAction, unassigning] = useActionState(scanGroupAction, initial);
   const analysts = users.filter((u) => u.role === "analyst" || u.role === "admin");
   return <div className="mt-3 grid gap-4 md:grid-cols-3">
     <form action={takeAction} aria-busy={taking} className="space-y-2 border border-border p-3">
@@ -73,6 +74,14 @@ export function ScanGroupActions({ subnet, ids, filter, attack, isAdmin, users }
       <Confirm count={count} />
       <Button type="submit" size="sm" variant="secondary" disabled={assigning || analysts.length === 0}>{assigning ? "Назначаю…" : "Назначить"}</Button>
       <Result state={assignState} />
+    </form>}
+    {isAdmin && <form action={unassignAction} aria-busy={unassigning} className="space-y-2 border border-border p-3">
+      <div className="c-label">Снять ответственного со всех</div>
+      <Hidden op="unassign" subnet={subnet} ids={ids} filter={filter} />
+      <p className="text-xs text-muted-foreground">Инциденты вернутся в очередь без ответственного.</p>
+      <Confirm count={count} />
+      <Button type="submit" size="sm" variant="secondary" disabled={unassigning}>{unassigning ? "Снимаю…" : "Снять"}</Button>
+      <Result state={unassignState} />
     </form>}
     <form action={closeAction} aria-busy={closing} className="space-y-2 border border-border p-3">
       <div className="c-label">Завершить все</div>

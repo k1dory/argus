@@ -850,3 +850,32 @@ func (c *ClickHouse) Exceptions(ctx context.Context) (map[string][]eval.Exceptio
 	}
 	return res, nil
 }
+
+// UserEmails — адреса сотрудников консоли для личных уведомлений
+// (console_user_contacts, миграция 0044): имя пользователя → email.
+// Снятые контакты (последняя запись с пустым адресом) не возвращаются.
+func (c *ClickHouse) UserEmails(ctx context.Context) (map[string]string, error) {
+	out, err := c.do(ctx, `SELECT name, argMax(email, updated_at) AS email FROM console_user_contacts
+	GROUP BY name HAVING email != '' FORMAT JSONEachRow`, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	res := map[string]string{}
+	for _, line := range bytes.Split(out, []byte("\n")) {
+		line = bytes.TrimSpace(line)
+		if len(line) == 0 {
+			continue
+		}
+		var row struct {
+			Name  string `json:"name"`
+			Email string `json:"email"`
+		}
+		if err := json.Unmarshal(line, &row); err != nil {
+			return nil, err
+		}
+		if row.Name != "" && row.Email != "" {
+			res[row.Name] = row.Email
+		}
+	}
+	return res, nil
+}
