@@ -6,7 +6,8 @@ import { toDate } from "./time";
 import { profileIp } from "./ip-profile";
 
 const FINAL = new Set(["closed", "false_positive"]);
-export const isFinalStatus = (status: string): boolean => FINAL.has(status);
+/** Конечный статус; регистр не важен — та же нормализация, что у цветов (lib/shared/severity). */
+export const isFinalStatus = (status: string): boolean => FINAL.has(status.toLowerCase());
 
 // В правилах с группировкой по http.client_ip «Кто» — клиент, хотя
 // actor.name исходных событий может содержать разные логины.

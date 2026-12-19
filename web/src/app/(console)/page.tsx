@@ -18,7 +18,8 @@ import { sourceStatusPhrase, splitByStatus } from "@/lib/shared/source-status";
 import { incidentLevelLabel } from "@/lib/shared/labels";
 import { Ago } from "@/components/console/ago";
 import { FeedDay, FeedList, FeedRow } from "@/components/console/feed";
-import { LEVEL_TONE, toneFor } from "@/components/console/tone";
+import { incidentFeedView } from "@/lib/shared/severity";
+import { INCIDENT_STATUSES, isIncidentStatus } from "@/lib/shared/incidents";
 import { Button } from "@/components/ui/button";
 import {
   ArrowRight, CircleAlert, CircleCheck, Info, OctagonAlert, RadioTower, ServerCrash, ShieldCheck, Siren, TriangleAlert, Unplug, type LucideIcon,
@@ -266,18 +267,21 @@ function RecentIncidents({ rows, total, now }: { rows: IncidentRow[]; total: num
           {groupFeedByDay(rows, (i) => i.created_at, now).map((g) => (
             <FeedDay key={g.key} heading={g.heading}>
               {g.items.map((i) => {
-                const tone = toneFor(LEVEL_TONE, i.level);
-                const hot = i.level === "critical" || i.level === "high";
+                // Статус важнее уровня: закрытый — синим, ложное — зелёным (без подсветки строки),
+                // эскалация — красным с подсветкой; в подписи тогда и уровень, и статус.
+                const status = i.status.toLowerCase();
+                const { tone, hot, final, showStatus } = incidentFeedView(i.level, status);
+                const label = showStatus && isIncidentStatus(status) ? `${incidentLevelLabel(i.level)} · ${INCIDENT_STATUSES[status]}` : incidentLevelLabel(i.level);
                 return (
                   <FeedRow
                     key={i.incident_id}
                     icon={LEVEL_ICON[i.level] ?? CircleAlert}
                     title={i.rule_title || i.rule_id}
-                    badge={{ label: incidentLevelLabel(i.level), tone: hot ? tone : "muted" }}
+                    badge={{ label, tone }}
                     meta={incidentMeta(i)}
                     time={<Ago ts={i.created_at} now={now} />}
                     flagged={hot}
-                    tone={hot ? tone : undefined}
+                    tone={hot || final ? tone : undefined}
                     href={`/incidents/${encodeURIComponent(i.incident_id)}`}
                     linkTitle={`Открыть ${i.incident_id}`}
                   />

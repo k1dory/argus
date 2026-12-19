@@ -3,7 +3,7 @@ import type { IpMark } from "./ip-profile";
 // связь события с инцидентом. Чистые функции — общие для сервера, клиента и тестов.
 import { RANGES, parseRange, type RangeKey } from "./ranges";
 import { appendTerm, parseQuery, termToString } from "./search-query";
-import { SEVERITY } from "./severity";
+import { SEVERITY, pointTotal, toSeriesPoint, type SeriesPoint } from "./severity";
 import { getParam as getFilterParam, parseTimeFilter, rangeLabel } from "./filters";
 
 export const JOURNAL_PATH = "/events";
@@ -137,7 +137,7 @@ export function activeChips(f: JournalFilters): { key: string; label: string; va
 
 /* ===== Гистограмма ===== */
 
-export type SeriesPoint = { bucket: string; low: number; high: number; critical: number };
+export type { SeriesPoint } from "./severity";
 export type Bar = SeriesPoint & { total: number; startMs: number; endMs: number; from: string; to: string };
 
 const pad = (n: number) => String(n).padStart(2, "0");
@@ -182,8 +182,8 @@ export function fillBars(series: SeriesPoint[], bucketMinutes: number, startMs: 
   const bars: Bar[] = [];
   for (let ms = first; ms <= last && bars.length < maxBars; ms += step) {
     const s = byMs.get(ms);
-    const low = Number(s?.low ?? 0), high = Number(s?.high ?? 0), critical = Number(s?.critical ?? 0);
-    bars.push({ bucket: toChDateTime(ms), low, high, critical, total: low + high + critical, startMs: ms, endMs: ms + step, from: toDtParam(ms), to: toDtParam(ms + step) });
+    const p = toSeriesPoint({ ...s, bucket: toChDateTime(ms) });
+    bars.push({ ...p, total: pointTotal(p), startMs: ms, endMs: ms + step, from: toDtParam(ms), to: toDtParam(ms + step) });
   }
   return bars;
 }

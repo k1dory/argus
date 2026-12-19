@@ -1,5 +1,6 @@
 // Строка очереди инцидентов лентой: «что · кто · где · когда». Полоса и фон —
-// по срочности (просрочено/критический — красным, высокий — жёлтой полосой);
+// по срочности (просрочено/критический — красным, высокий — оранжевой полосой);
+// иконка — цветом состояния (закрыт — синим, ложное — зелёным, иначе уровнем);
 // вся строка — ссылка на карточку. Серверный компонент.
 //
 // Отличие от общего FeedRow: третья строка (короткий вердикт или итог
@@ -13,6 +14,8 @@ import { cn } from "@/lib/utils";
 import { reactionDeadline } from "@/lib/shared/incident-sla";
 import { formatSpan, incidentUrgency, isFinalStatus, overdueMs } from "@/lib/shared/incident-view";
 import { formatTs } from "@/lib/shared/time";
+import { incidentStateTone } from "@/lib/shared/severity";
+import { TONE_COLOR } from "@/components/console/tone";
 
 export type IncidentRowData = {
   incident_id: string; created_at: string; first_ts: string; rule_id: string; rule_title: string;
@@ -28,6 +31,8 @@ export type IncidentRowNote =
   | { kind: "hint"; text: string };
 
 const ICON: Record<string, LucideIcon> = { critical: OctagonAlert, high: TriangleAlert };
+/** Нейтральный тон иконки: обычный текст, а не приглушённый. */
+const ICON_NEUTRAL = new Set(["plain", "neutral", "muted"]);
 
 export function IncidentRow({ row, now, note, blind = false }: { row: IncidentRowData; now: Date; note?: IncidentRowNote; blind?: boolean }) {
   const urgency = incidentUrgency(row, now);
@@ -35,7 +40,8 @@ export function IncidentRow({ row, now, note, blind = false }: { row: IncidentRo
   const late = overdueMs(row, now);
   const red = urgency === "overdue" || (urgency === "urgent" && row.level === "critical");
   const Icon = final ? CircleCheck : ICON[row.level] ?? CircleDot;
-  const iconColor = final ? "var(--text-tertiary)" : row.level === "critical" ? "var(--status-err)" : row.level === "high" ? "var(--status-warn)" : "var(--fg-2)";
+  const stateTone = incidentStateTone(row.level, row.status);
+  const iconColor = ICON_NEUTRAL.has(stateTone) ? "var(--fg-2)" : TONE_COLOR[stateTone];
   const deadline = row.status === "new" && row.taken !== 1 ? reactionDeadline(row.created_at, row.level) : null;
   const meta = [row.actor_name, row.node, row.sources.join(" + ")].filter(Boolean);
   return (
@@ -45,7 +51,7 @@ export function IncidentRow({ row, now, note, blind = false }: { row: IncidentRo
         className={cn(
           "flex items-start gap-3.5 rounded-md px-3 py-2.5 transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--ring)]",
           red ? "bg-[color-mix(in_oklab,var(--status-err)_7%,transparent)] shadow-[inset_2px_0_0_var(--status-err)] hover:bg-[color-mix(in_oklab,var(--status-err)_12%,transparent)]"
-            : urgency === "urgent" ? "shadow-[inset_2px_0_0_var(--status-warn)] hover:bg-[var(--surface-elevated)]"
+            : urgency === "urgent" ? "shadow-[inset_2px_0_0_var(--status-high)] hover:bg-[var(--surface-elevated)]"
             : "hover:bg-[var(--surface-elevated)]",
         )}
       >
@@ -53,7 +59,7 @@ export function IncidentRow({ row, now, note, blind = false }: { row: IncidentRo
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
             <span className={cn("min-w-0 truncate text-[15px] font-medium", final ? "text-[var(--fg-2)]" : "text-foreground")}>{row.rule_title || row.rule_id}</span>
-            <LevelBadge level={row.level} />
+            <LevelBadge level={row.level} status={row.status} />
             {row.status !== "new" && <StatusBadge status={row.status} />}
             {late !== null && (
               <span className="rounded-md border border-[var(--status-err)]/50 px-1.5 text-[12px] leading-5 text-[var(--status-err)]">Просрочено на {formatSpan(late)}</span>

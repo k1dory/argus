@@ -18,13 +18,17 @@ import {
 } from "@/components/ui/chart";
 import type { SeriesPoint, TacticCount, TopRule } from "@/lib/queries";
 import { fmtNum, formatAxisTs, formatTs } from "@/lib/shared/time";
+import { BAND_COLOR, SEVERITY, SEVERITY_MAX, seriesBands, severityBands } from "@/lib/shared/severity";
 
-// Серии по дизайн-системе лендинга: серое для фона, оранжевый #FF8800 —
-// только на критичном. Серьёзность дублируется легендой и таблицей.
+// Серии по шкале важности (lib/shared/severity): низкая — серым, средняя —
+// жёлтым, высокая — оранжевым, критичная — красным. Подписи и границы — из
+// порогов алертов; серьёзность дублируется легендой и таблицей.
+const ALERT_BANDS = Object.fromEntries(severityBands(SEVERITY.alerts, SEVERITY_MAX.alerts).map((b) => [b.key, b.range]));
 const severityConfig = {
-  low: { label: "Низкая (1–6)", color: "var(--chart-1)" },
-  high: { label: "Высокая (7–11)", color: "var(--chart-2)" },
-  critical: { label: "Критичная (12+)", color: "var(--chart-3)" },
+  low: { label: `Низкая (${ALERT_BANDS.low})`, color: BAND_COLOR.low },
+  medium: { label: `Средняя (${ALERT_BANDS.medium})`, color: BAND_COLOR.medium },
+  high: { label: `Высокая (${ALERT_BANDS.high})`, color: BAND_COLOR.high },
+  critical: { label: `Критичная (${ALERT_BANDS.critical})`, color: BAND_COLOR.critical },
 } satisfies ChartConfig;
 
 const axisTick = { fill: "var(--muted-foreground)", fontSize: 11, fontFamily: "var(--font-plex-mono)" };
@@ -38,7 +42,7 @@ export function AlertsSeriesChart({
 }) {
   return (
     <ChartContainer config={severityConfig} className="h-72 w-full" role="img" aria-label="Алерты по времени и серьёзности">
-      <BarChart data={data} margin={{ left: 0, right: 8, top: 8 }}>
+      <BarChart data={data.map((p) => ({ bucket: p.bucket, ...seriesBands(p) }))} margin={{ left: 0, right: 8, top: 8 }}>
         <CartesianGrid vertical={false} stroke="var(--border)" strokeOpacity={0.5} />
         <XAxis
           dataKey="bucket"
@@ -55,6 +59,7 @@ export function AlertsSeriesChart({
         <ChartLegend content={<ChartLegendContent />} />
         {/* 2px обводка цветом поверхности = зазор между сегментами стека */}
         <Bar dataKey="low" stackId="sev" fill="var(--color-low)" stroke="var(--background)" strokeWidth={2} />
+        <Bar dataKey="medium" stackId="sev" fill="var(--color-medium)" stroke="var(--background)" strokeWidth={2} />
         <Bar dataKey="high" stackId="sev" fill="var(--color-high)" stroke="var(--background)" strokeWidth={2} />
         <Bar
           dataKey="critical"

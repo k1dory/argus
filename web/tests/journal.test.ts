@@ -56,7 +56,7 @@ test("withTerm: добавление и исключение без дублей
 test("гистограмма: пустые корзины достраиваются до границ окна, высоты из чисел", () => {
   const start = Date.parse("2026-10-12T10:00:00Z");
   const bars = fillBars(
-    [{ bucket: "2026-10-12 11:00:00", low: 1, high: 2, critical: 3 }],
+    [{ bucket: "2026-10-12 11:00:00", low: 1, medium: 0, high: 2, critical: 3 }],
     30,
     start + 5 * 60_000,
     Date.parse("2026-10-12T12:10:00Z"),

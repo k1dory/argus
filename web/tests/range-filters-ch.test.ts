@@ -136,8 +136,8 @@ test("диапазоны витрин на живом ClickHouse: сужают �
       assert.deepEqual(await cves({ status: "active" }), ["CVE-2026-0001", "CVE-2026-0002", "CVE-2026-0003"]);
       assert.deepEqual(await cves({ status: "solved" }), ["CVE-2026-0004"]);
       assert.equal((await cves({})).length, 4, "без статуса — все");
-      assert.deepEqual(await queries().vulnSummary({}), { total: 4, active: 3, critical: 1, high: 1, solved: 1 });
-      assert.deepEqual(await queries().vulnSummary({ severity: { min: "High" } }), { total: 3, active: 2, critical: 1, high: 1, solved: 1 });
+      assert.deepEqual(await queries().vulnSummary({}), { total: 4, active: 3, critical: 1, high: 1, medium: 0, solved: 1 });
+      assert.deepEqual(await queries().vulnSummary({ severity: { min: "High" } }), { total: 3, active: 2, critical: 1, high: 1, medium: 0, solved: 1 });
     });
 
     await t.test("лента «Источников»: окно по received_at (skip-индекс) и серьёзность", async () => {

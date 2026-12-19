@@ -1,6 +1,7 @@
 import { chCommand, chQuery, RANGES, type RangeKey } from "./clickhouse";
 import { clampInt, clampLevel, clampPage } from "./shared/limits";
 import { hasRange, numConditions, ordinalConditions, timeCondition, VULN_SEVERITIES, type NumRange, type OrdinalRange, type TimeFilter } from "./shared/filters";
+import { SEVERITY, severityParams, severitySeriesColumns, toSeriesPoint, type SeriesPoint } from "./shared/severity";
 
 /** Окно витрины: точный интервал/пресет (TimeFilter) или ключ пресета, как раньше. */
 type Window = RangeKey | TimeFilter;
@@ -58,26 +59,19 @@ export async function overviewStats(range: RangeKey): Promise<OverviewStats> {
   };
 }
 
-export type SeriesPoint = { bucket: string; low: number; high: number; critical: number };
+export type { SeriesPoint } from "./shared/severity";
 
 export async function alertsSeries(range: RangeKey): Promise<SeriesPoint[]> {
   const { hours, bucketMinutes } = RANGES[range];
-  const rows = await chQuery<{ bucket: string; low: string; high: string; critical: string }>(
+  const rows = await chQuery<{ bucket: string; low: string; medium: string; high: string; critical: string }>(
     `SELECT toStartOfInterval(timestamp, INTERVAL {bucket:UInt32} MINUTE) AS bucket,
-            countIf(rule_level < 7) AS low,
-            countIf(rule_level >= 7 AND rule_level < 12) AS high,
-            countIf(rule_level >= 12) AS critical
+            ${severitySeriesColumns("rule_level")}
      FROM wazuh_alerts
      WHERE timestamp >= now() - INTERVAL {hours:UInt32} HOUR AND ${NOT_MUTED}
      GROUP BY bucket ORDER BY bucket LIMIT {limit:UInt32}`,
-    { hours, bucket: bucketMinutes, limit: MAX_SERIES_POINTS },
+    { hours, bucket: bucketMinutes, limit: MAX_SERIES_POINTS, ...severityParams(SEVERITY.alerts) },
   );
-  return rows.map((r) => ({
-    bucket: r.bucket,
-    low: Number(r.low),
-    high: Number(r.high),
-    critical: Number(r.critical),
-  }));
+  return rows.map(toSeriesPoint);
 }
 
 export type TopRule = { ruleId: number; description: string; level: number; count: number };
@@ -392,7 +386,7 @@ function vulnConds(f: VulnFilters, params: Record<string, string | number>): { w
   return { where, having };
 }
 
-export type VulnSummary = { total: number; active: number; critical: number; high: number; solved: number };
+export type VulnSummary = { total: number; active: number; critical: number; high: number; medium: number; solved: number };
 
 /**
  * Честные итоги витрины CVE: агрегат по тем же группам (CVE × пакет × агент)
@@ -403,11 +397,12 @@ export type VulnSummary = { total: number; active: number; critical: number; hig
 export async function vulnSummary(f: VulnFilters = {}): Promise<VulnSummary> {
   const params: Record<string, string | number> = {};
   const { where, having } = vulnConds(f, params);
-  const [row] = await chQuery<{ total: string; active: string; critical: string; high: string }>(
+  const [row] = await chQuery<{ total: string; active: string; critical: string; high: string; medium?: string }>(
     `SELECT count() AS total,
             countIf(status != 'Solved') AS active,
             countIf(status != 'Solved' AND severity = 'Critical') AS critical,
-            countIf(status != 'Solved' AND severity = 'High') AS high
+            countIf(status != 'Solved' AND severity = 'High') AS high,
+            countIf(status != 'Solved' AND severity = 'Medium') AS medium
      FROM (
        SELECT vuln_cve AS v_cve,
               argMax(vuln_severity, timestamp) AS severity,
@@ -424,7 +419,7 @@ export async function vulnSummary(f: VulnFilters = {}): Promise<VulnSummary> {
   );
   const total = Number(row?.total ?? 0);
   const active = Number(row?.active ?? 0);
-  return { total, active, critical: Number(row?.critical ?? 0), high: Number(row?.high ?? 0), solved: total - active };
+  return { total, active, critical: Number(row?.critical ?? 0), high: Number(row?.high ?? 0), medium: Number(row?.medium ?? 0), solved: total - active };
 }
 
 export async function vulnList(f: VulnFilters = {}): Promise<VulnRow[]> {

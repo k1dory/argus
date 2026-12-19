@@ -3,7 +3,7 @@
 // в детали — словарь только помогает прочитать ленту, а не прячет данные.
 // Чистые функции — общие для журнала, поиска и тестов.
 
-import { SEVERITY, type SeverityThresholds } from "./severity";
+import { SEVERITY, severityBand, type SeverityThresholds } from "./severity";
 
 type Phrase = string | { ok?: string; fail?: string; any: string };
 
@@ -126,12 +126,12 @@ export function eventKind(action: string, sourceClass = ""): EventKind {
 }
 
 /**
- * Важность строки ленты по шкале событий (SEVERITY.events): критичная —
- * «err», высокая — «warn», остальное — без подсветки. Вкладка «Только важное»
- * фильтрует по тому же порогу (severity ≥ high).
+ * Подсветка строки ленты по шкале событий (SEVERITY.events): критичная —
+ * «err» (красная полоса), высокая — «high» (оранжевая), средняя и ниже —
+ * без подсветки строки (средняя видна жёлтым чипом серьёзности). Вкладка
+ * «Только важное» фильтрует по тому же порогу (severity ≥ high).
  */
-export function eventImportance(severity: number, t: SeverityThresholds = SEVERITY.events): "err" | "warn" | null {
-  if (severity >= t.critical) return "err";
-  if (severity >= t.high) return "warn";
-  return null;
+export function eventImportance(severity: number, t: SeverityThresholds = SEVERITY.events): "err" | "high" | null {
+  const band = severityBand(t, severity);
+  return band === "critical" ? "err" : band === "high" ? "high" : null;
 }

@@ -170,7 +170,7 @@ test("политики: сводка, статусы pass/fail/unknown и соо
 /** Итоги витрины CVE так, как их посчитал бы агрегат vulnSummary. */
 const vulnSummaryRow = (rows: { severity: string; status: string }[]) => {
   const active = rows.filter((v) => v.status !== "Solved");
-  return [{ total: String(rows.length), active: String(active.length), critical: String(active.filter((v) => v.severity === "Critical").length), high: String(active.filter((v) => v.severity === "High").length) }];
+  return [{ total: String(rows.length), active: String(active.length), critical: String(active.filter((v) => v.severity === "Critical").length), high: String(active.filter((v) => v.severity === "High").length), medium: String(active.filter((v) => v.severity === "Medium").length) }];
 };
 const isVulnSummary = (s: string) => s.includes("AS active") && s.includes("FROM wazuh_alerts");
 

@@ -150,7 +150,7 @@ export default async function IncidentPage({ params }: PageProps<"/incidents/[id
         title={inc.rule_title || inc.rule_id}
         status={
           <div className="flex flex-wrap items-center gap-2">
-            <LevelBadge level={inc.level} className="px-2 py-0.5 text-xs" />
+            <LevelBadge level={inc.level} status={inc.status} className="px-2 py-0.5 text-xs" />
             <StatusBadge status={inc.status} className="px-2 py-0.5 text-xs" />
             {blind && (
               <span className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-0.5 text-xs text-muted-foreground" title="Разбор вслепую: вердикт агента и анализ модели скрыты до завершения, чтобы ответ аналитика был независимым">

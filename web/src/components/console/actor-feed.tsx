@@ -11,6 +11,8 @@ import { cn } from "@/lib/utils";
 import { FEED_FILTER_LABELS, FEED_FILTERS, FEED_MAX, feedTimeRange, filterFeed, type FeedFilter, type FeedItem, type FeedKind } from "@/lib/shared/actor-feed";
 import { groupFeedByDay } from "@/lib/shared/feed";
 import { isIncidentStatus } from "@/lib/shared/incidents";
+import { isFinalStatus } from "@/lib/shared/incident-view";
+import { incidentStateTone } from "@/lib/shared/severity";
 import { fmtNum, formatTs } from "@/lib/shared/time";
 
 const ICON: Record<FeedKind, LucideIcon> = {
@@ -40,11 +42,12 @@ function Row({ it, now }: { it: FeedItem; now: number }) {
       <FeedRow
         icon={Siren}
         title={it.title}
-        badge={<span className="flex shrink-0 items-center gap-1.5"><LevelBadge level={inc.level} />{isIncidentStatus(inc.status) ? <StatusBadge status={inc.status} /> : null}</span>}
+        badge={<span className="flex shrink-0 items-center gap-1.5"><LevelBadge level={inc.level} status={inc.status} />{isIncidentStatus(inc.status) ? <StatusBadge status={inc.status} /> : null}</span>}
         meta={[<span key="id" className="font-mono">{inc.id}</span>, !isIncidentStatus(inc.status) && inc.status ? inc.status : null]}
         time={time}
         timeTitle={timeTitle}
-        flagged
+        flagged={!isFinalStatus(inc.status)}
+        tone={incidentStateTone(inc.level, inc.status)}
         href={it.href ?? undefined}
         linkTitle={`Открыть инцидент · правило ${inc.rule_id}`}
       />

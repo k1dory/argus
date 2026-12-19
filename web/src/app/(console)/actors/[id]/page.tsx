@@ -289,7 +289,7 @@ function ReportBody({ r, range, trace, traceError, feed, base, raw, aliasesBlock
             {r.incidents.map((i) => (
               <li key={i.id}>
                 <Link href={`/incidents/${i.id}`} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5 text-sm hover:bg-[var(--surface-elevated)]" title={`Правило ${i.rule_id}`}>
-                  <LevelBadge level={i.level} />
+                  <LevelBadge level={i.level} status={i.status} />
                   {isIncidentStatus(i.status) ? <StatusBadge status={i.status} /> : <span className="text-xs">{i.status}</span>}
                   <span className="min-w-0 flex-1 truncate">{i.rule_title || i.rule_id}</span>
                   <span className="font-mono text-xs text-muted-foreground">{i.id}</span>

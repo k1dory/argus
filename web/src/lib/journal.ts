@@ -7,7 +7,7 @@ import { buildWhere, searchErrorMessage, SEARCH_SETTINGS, type SearchInput } fro
 import { advanceCursor, formatTailCursor, ID_MAX, journalQuery, TAIL_SEAL_SEC, matchIncidents, toDtParam, type IncidentRef, type JournalEvent, type JournalFilters, type SeriesPoint, type TailCursor } from "./shared/journal";
 
 export type { JournalEvent };
-import { SEVERITY } from "./shared/severity";
+import { SEVERITY, pointTotal, severityParams, severitySeriesColumns, toSeriesPoint } from "./shared/severity";
 
 export const JOURNAL_PAGE_SIZE = 50;
 export const JOURNAL_MAX_PAGE = 200;
@@ -69,17 +69,15 @@ export type JournalResult = {
 };
 
 const seriesSql = (where: string) => `SELECT toString(toStartOfInterval(ts, INTERVAL {bucket:UInt32} MINUTE)) AS bucket,
-                countIf(severity < {high:UInt8}) AS low,
-                countIf(severity >= {high:UInt8} AND severity < {critical:UInt8}) AS high,
-                countIf(severity >= {critical:UInt8}) AS critical
+                ${severitySeriesColumns("severity")}
          FROM events WHERE ${where} GROUP BY bucket ORDER BY bucket`;
 
-const toPoints = (series: SeriesPoint[]): SeriesPoint[] => series.map((p) => ({ bucket: p.bucket, low: Number(p.low), high: Number(p.high), critical: Number(p.critical) }));
+const toPoints = (series: SeriesPoint[]): SeriesPoint[] => series.map(toSeriesPoint);
 
 function tabCounts(series: SeriesPoint[]): { all: number; important: number } {
   let all = 0, important = 0;
   for (const p of series) {
-    all += p.low + p.high + p.critical;
+    all += pointTotal(p);
     important += p.high + p.critical;
   }
   return { all, important };
@@ -109,7 +107,7 @@ export async function journalSearch(f: JournalFilters): Promise<JournalResult> {
       return { ...base, cursor, options: { sources: s.map((r) => r.v), hosts: h.map((r) => r.v) } };
     }
     const th = SEVERITY.events;
-    const seriesParams = { bucket: built.bucketMinutes, high: th.high, critical: th.critical };
+    const seriesParams = { bucket: built.bucketMinutes, ...severityParams(th) };
     // Пороги серьёзности заданы — вкладкам нужен ряд без них (тот же разбор, без sev/sevMax).
     const bounded = f.sev !== undefined || f.sevMax !== undefined;
     const unbounded = bounded ? buildWhere(toSearchInput({ ...f, sev: undefined, sevMax: undefined })) : null;
@@ -129,7 +127,7 @@ export async function journalSearch(f: JournalFilters): Promise<JournalResult> {
       ...base,
       cursor,
       rows: events,
-      total: normalized.reduce((n, p) => n + p.low + p.high + p.critical, 0),
+      total: normalized.reduce((n, p) => n + pointTotal(p), 0),
       series: normalized,
       tabs: tabCounts(tabSeries ? toPoints(tabSeries) : normalized),
       incidents: await relatedIncidents(events),

@@ -19,6 +19,7 @@ import { safeQuery } from "@/lib/clickhouse";
 import { parseVulnStatus, vulnList, vulnSummary, VULN_LIMIT, type VulnStatusFilter, type VulnSummary } from "@/lib/queries";
 import { vulnSeverityLabel, vulnStatusLabel } from "@/lib/shared/labels";
 import { fmtNum, formatTs } from "@/lib/shared/time";
+import { worstActiveTone } from "@/lib/shared/severity";
 import { requirePageSession } from "@/lib/auth";
 import { RangeFilters } from "@/components/console/range-filters";
 import { RangePicker } from "@/components/console/range-picker";
@@ -110,13 +111,13 @@ function VulnBody({
   // Итоги — отдельный агрегат без LIMIT; таблица — первые VULN_LIMIT строк выбранной вкладки.
   const truncated = vulns.length >= VULN_LIMIT;
   const shown = status === "active" ? summary.active : status === "solved" ? summary.solved : summary.total;
-  const activeTone: Tone = summary.critical > 0 ? "err" : summary.high > 0 ? "warn" : summary.active > 0 ? "neutral" : "ok";
+  const activeTone: Tone = worstActiveTone(summary);
   return (
     <>
       <div className="grid grid-cols-2 gap-6 md:grid-cols-4">
         <StatTile label="Активных CVE" value={fmtNum(summary.active)} led={TONE_COLOR[activeTone]} />
         <StatTile label="Критических" value={fmtNum(summary.critical)} tone={summary.critical > 0 ? "err" : "ok"} sub="среди активных" />
-        <StatTile label="Высоких" value={fmtNum(summary.high)} tone={summary.high > 0 ? "warn" : undefined} sub="среди активных" />
+        <StatTile label="Высоких" value={fmtNum(summary.high)} tone={summary.high > 0 ? "high" : undefined} sub="среди активных" />
         <StatTile label="Устранено" value={fmtNum(summary.solved)} />
       </div>
 

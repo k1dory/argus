@@ -7,7 +7,7 @@ import { RANGES, type RangeKey } from "./shared/ranges";
 import { parseQuery, type Op, type Term } from "./shared/search-query";
 import { profileIp } from "./shared/ip-profile";
 import type { SeriesPoint } from "./queries";
-import { SEVERITY, type SeverityThresholds } from "./shared/severity";
+import { SEVERITY, pointTotal, severityParams, severitySeriesColumns, toSeriesPoint, type SeverityThresholds } from "./shared/severity";
 import { clampInt } from "./shared/limits";
 import { numConditions } from "./shared/filters";
 import { wazuhEnabled } from "./integrations";
@@ -453,17 +453,15 @@ export async function searchSeries(plan: SearchPlan): Promise<SeriesPoint[]> {
   const sevCol = def.severity.col;
   const series = await chQuery<SeriesPoint>(
     `SELECT toString(toStartOfInterval(${def.tsCol}, INTERVAL {bucket:UInt32} MINUTE)) AS bucket,
-            countIf(${sevCol} < {high:UInt8}) AS low,
-            countIf(${sevCol} >= {high:UInt8} AND ${sevCol} < {critical:UInt8}) AS high,
-            countIf(${sevCol} >= {critical:UInt8}) AS critical
+            ${severitySeriesColumns(sevCol)}
      FROM ${def.table} WHERE ${where} GROUP BY bucket ORDER BY bucket`,
-    { ...params, bucket: bucketMinutes, high: th.high, critical: th.critical },
+    { ...params, bucket: bucketMinutes, ...severityParams(th) },
     SERIES_SETTINGS,
   );
-  return series.map((s) => ({ ...s, low: Number(s.low), high: Number(s.high), critical: Number(s.critical) }));
+  return series.map(toSeriesPoint);
 }
 
-export const seriesTotal = (series: SeriesPoint[]): number => series.reduce((n, s) => n + s.low + s.high + s.critical, 0);
+export const seriesTotal = (series: SeriesPoint[]): number => series.reduce((n, s) => n + pointTotal(s), 0);
 
 /** Фасеты по последним FACET_SAMPLE совпадениям; sample — размер выборки. */
 export async function searchFacets(plan: SearchPlan): Promise<{ facets: Facet[]; sample: number }> {

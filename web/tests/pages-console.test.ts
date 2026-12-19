@@ -641,13 +641,13 @@ test("поиск: результаты, фасеты, пагинация; инд
   await auth.createSession("viewer1", "viewer");
   routes = [
     { when: (s) => s.includes("FROM events WHERE") && s.includes("OFFSET"), rows: () => [{ time: NOW, severity: 8, source: "linux.auth", action: "login", outcome: "failure", actor_name: "root", node: "bastion", src_ip: "203.0.113.5", object: "", raw: "{\"a\":1}" }] },
-    { when: (s) => s.includes("toStartOfInterval(ts"), rows: () => [{ bucket: NOW, low: "40", high: "15", critical: "5" }] },
+    { when: (s) => s.includes("toStartOfInterval(ts"), rows: () => [{ bucket: NOW, low: "40", medium: "10", high: "15", critical: "5" }] },
     { when: (s) => s.includes("arrayJoin(arrayConcat"), rows: () => [{ field: "source", value: "linux.auth", count: 60 }] },
   ];
   let text = await pageText(await search.default(props({}, { q: "root", range: "7d", index: "events", from: "2026-10-28T00:00", page: "2" })));
   assert.match(text, /Найдено 60 записей/);
   // Регрессия 2.1: график событий подписан шкалой событий 0–10, а не Wazuh (12+ / 7–11 / 1–6).
-  assert.match(text, /критичные \( ?8–10 ?\) 5 высокие \( ?5–7 ?\) 15 остальные \( ?0–4 ?\) 40/);
+  assert.match(text, /критичные \( ?8–10 ?\) 5 высокие \( ?5–7 ?\) 15 средние \( ?3–4 ?\) 10 остальные \( ?0–2 ?\) 30/);
   assert.doesNotMatch(text, /12\+|7–11|Критичная \(12/, "у событий нет шкалы Wazuh");
   assert.doesNotMatch(text, /индекс:/, "переключатель индекса с одним вариантом не показывается");
   // Строки приходят раньше гистограммы; точный итог появляется в отдельном пейджере.

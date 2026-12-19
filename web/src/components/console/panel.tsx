@@ -116,7 +116,7 @@ export function StatTile({
   href?: string;
 }) {
   const ledColor = led ?? (tone && tone !== "neutral" && tone !== "plain" && tone !== "muted" ? TONE_COLOR[tone] : undefined);
-  const valueColor = tone === "err" || tone === "warn" || tone === "info" ? TONE_COLOR[tone] : undefined;
+  const valueColor = tone === "err" || tone === "high" || tone === "warn" || tone === "info" ? TONE_COLOR[tone] : undefined;
   const content = (
     <>
       <div className="flex items-center gap-2">

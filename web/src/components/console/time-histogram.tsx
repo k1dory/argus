@@ -2,10 +2,9 @@ import Link from "next/link";
 import { ChevronRight } from "lucide-react";
 import { fmtNum, formatAxisTs } from "@/lib/shared/time";
 import { bucketLabel, compactNum, niceCeil, timeTicks } from "@/lib/shared/histogram";
-import { severityBands, type SeverityThresholds } from "@/lib/shared/severity";
+import { BAND_COLOR as COLOR, seriesBands, severityBands, type SeverityThresholds } from "@/lib/shared/severity";
 import type { Bar } from "@/lib/shared/journal";
 
-const COLOR = { critical: "var(--chart-3)", high: "var(--chart-2)", low: "var(--chart-1)" } as const;
 
 /**
  * Гистограмма по времени (журнал, поиск): высоты считаются из чисел
@@ -39,18 +38,20 @@ export function TimeHistogram({
 }) {
   const top = niceCeil(Math.max(1, ...bars.map((b) => b.total)));
   const bands = severityBands(scale, scaleMax);
-  const sums = { critical: 0, high: 0, low: 0 };
+  const sums = { critical: 0, high: 0, medium: 0, low: 0 };
   for (const b of bars) {
-    sums.critical += b.critical;
-    sums.high += b.high;
-    sums.low += b.low;
+    const s = seriesBands(b);
+    sums.critical += s.critical;
+    sums.high += s.high;
+    sums.medium += s.medium;
+    sums.low += s.low;
   }
   const ticks = bars.length > 0 ? timeTicks(bars[0].startMs, bars[bars.length - 1].endMs, 8) : [];
   const step = bucketLabel(bucketMinutes);
   const intervals = bars.map((b) => {
     const time = formatAxisTs(b.bucket, true);
-    const label = `${time} UTC, ${step}: ${fmtNum(b.total)} ${noun} (критичных ${fmtNum(b.critical)}, высоких ${fmtNum(b.high)})`;
-    return { b, time, label, href: hrefFor(b) };
+    const label = `${time} UTC, ${step}: ${fmtNum(b.total)} ${noun} (критичных ${fmtNum(b.critical)}, высоких ${fmtNum(b.high)}, средних ${fmtNum(b.medium)})`;
+    return { b, bands: seriesBands(b), time, label, href: hrefFor(b) };
   });
   const populated = intervals.filter(({ b }) => b.total > 0);
   return (
@@ -64,15 +65,15 @@ export function TimeHistogram({
         <div className="min-w-0 flex-1">
           <div className="relative flex items-end overflow-hidden border-b border-[var(--border-strong)]" style={{ height }} role="list" aria-label={ariaLabel}>
             <div className="pointer-events-none absolute inset-x-0 top-1/2 border-t border-dashed border-[var(--border)]" aria-hidden />
-            {intervals.map(({ b, label, href }) => (
+            {intervals.map(({ b, bands, label, href }) => (
               <div key={b.startMs} role="listitem" title={label} aria-label={label} className="group @container/bucket relative flex h-full min-w-0 flex-1 flex-col items-center justify-end hover:bg-accent focus-within:bg-accent">
                 <Link href={href} prefetch={false} aria-label={`${label}. Сузить до этого интервала`}
                   className="absolute inset-0 z-10 hidden focus-visible:outline-offset-[-2px] @min-[24px]/bucket:block" />
                 {b.critical > 0 && <span className="mb-0.5 size-1.5 shrink-0 rounded-full" style={{ background: COLOR.critical }} data-critical aria-hidden />}
                 {b.total > 0 && (
                   <span className="flex w-full flex-col overflow-hidden rounded-t-[2px] @min-[3px]/bucket:pr-px" style={{ height: `${Math.max(2, (b.total / top) * 100)}%` }}>
-                    {(["critical", "high", "low"] as const).map((k) =>
-                      b[k] > 0 ? <span key={k} className="block w-full group-hover:brightness-125" style={{ flexGrow: b[k], minHeight: k === "low" ? 1 : 2, background: COLOR[k] }} /> : null,
+                    {(["critical", "high", "medium", "low"] as const).map((k) =>
+                      bands[k] > 0 ? <span key={k} className="block w-full group-hover:brightness-125" style={{ flexGrow: bands[k], minHeight: k === "low" ? 1 : 2, background: COLOR[k] }} /> : null,
                     )}
                   </span>
                 )}

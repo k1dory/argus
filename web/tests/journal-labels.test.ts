@@ -35,18 +35,18 @@ test("словарь действий: фраза по исходу, прави�
 test("важность строки — по порогам шкалы событий", () => {
   assert.equal(eventImportance(SEVERITY.events.critical), "err");
   assert.equal(eventImportance(10), "err");
-  assert.equal(eventImportance(SEVERITY.events.high), "warn");
-  assert.equal(eventImportance(SEVERITY.events.high - 1), null);
+  assert.equal(eventImportance(SEVERITY.events.high), "high");
+  assert.equal(eventImportance(SEVERITY.events.high - 1), null, "средняя — без подсветки строки, только жёлтый чип");
   assert.equal(eventImportance(0), null);
 });
 
 test("регрессия 2.1: легенда графика строится из шкалы своего индекса", () => {
   const ev = severityBands(SEVERITY.events, SEVERITY_MAX.events);
-  assert.deepEqual(ev.map((b) => b.range), ["8–10", "5–7", "0–4"]);
+  assert.deepEqual(ev.map((b) => b.range), ["8–10", "5–7", "3–4", "0–2"]);
   assert.ok(!ev.some((b) => /12/.test(b.range)), "у событий нет уровня 12+ — это шкала Wazuh");
   const al = severityBands(SEVERITY.alerts, SEVERITY_MAX.alerts);
-  assert.deepEqual(al.map((b) => b.range), ["12–15", "7–11", "0–6"]);
-  assert.deepEqual(ev.map((b) => b.label), ["критичные", "высокие", "остальные"]);
+  assert.deepEqual(al.map((b) => b.range), ["12–15", "7–11", "4–6", "0–3"]);
+  assert.deepEqual(ev.map((b) => b.label), ["критичные", "высокие", "средние", "остальные"]);
 });
 
 test("ось гистограммы: круглый верх, короткие числа, деления по календарю", () => {

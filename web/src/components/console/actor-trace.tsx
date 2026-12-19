@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { ChevronRight } from "lucide-react";
 import { LevelBadge } from "@/components/console/incident-badges";
+import { isFinalStatus } from "@/lib/shared/incident-view";
 import { Empty, Led, Panel } from "@/components/console/panel";
 import { cn } from "@/lib/utils";
 import { fmtDuration, originEventsHref, ownerScope, spanEventsHref, spanLabel, TRACE_SECTION_LABELS, type ActorTrace, type OwnerScope, type TraceOrigin, type TraceSession, type TraceSpan } from "@/lib/shared/actor-trace";
@@ -202,7 +203,9 @@ function orderOrigins(origins: TraceOrigin[]): TraceOrigin[] {
 type Ctx = { bucketSec: number; owner?: OwnerScope };
 
 function SessionBlock({ s, ctx, open }: { s: TraceSession; ctx: Ctx; open: boolean }) {
-  const alarm = s.fails > 0 || s.incidents.length > 0;
+  // Лампа — отказы или незавершённый инцидент; закрытый и ложный не тревожат.
+  const openIncident = s.incidents.some((i) => !isFinalStatus(i.status));
+  const alarm = s.fails > 0 || openIncident;
   return (
     <details open={open} className="group border-b border-border last:border-b-0">
       <summary className={cn("flex cursor-pointer list-none flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 hover:bg-[var(--muted)]/30", s.networkOnly && "text-muted-foreground")}>
@@ -214,7 +217,7 @@ function SessionBlock({ s, ctx, open }: { s: TraceSession; ctx: Ctx; open: boole
         <span className="ml-auto flex items-center gap-3 text-xs">
           {s.incidents.map((inc) => (
             <Link key={inc.id} href={`/incidents/${inc.id}`} className="flex items-center gap-1 font-mono hover:underline" title={inc.rule_title}>
-              <LevelBadge level={inc.level} />{inc.id}
+              <LevelBadge level={inc.level} status={inc.status} />{inc.id}
             </Link>
           ))}
           {s.fails > 0 && <span className="text-[var(--status-err)]">{fmtNum(s.fails)} {plural(s.fails, "отказ", "отказа", "отказов")}</span>}

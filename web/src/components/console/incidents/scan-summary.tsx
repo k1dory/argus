@@ -139,7 +139,7 @@ export function ScanSubnetTable({ rows, blocks, now }: { rows: ScanSubnetRow[]; 
                 <td className={cn(td, "font-mono text-[12px] break-all")}>{row.actor_name}</td>
                 <td className={td} title={row.rule_id}>{row.rule_title || row.rule_id}</td>
                 <td className={td}><Ago ts={row.last_ts} now={now} className="text-muted-foreground" /></td>
-                <td className={td}><LevelBadge level={row.level} /></td>
+                <td className={td}><LevelBadge level={row.level} status={row.status} /></td>
                 <td className={td}><StatusBadge status={row.status} /></td>
                 <td className={td}>{row.owner || <span className="text-muted-foreground">не назначен</span>}</td>
                 <td className={cn(td, st === "blocked" ? "text-[var(--status-err)]" : st === "failed" ? "text-[var(--status-warn)]" : "text-muted-foreground")}>{BLOCK_LABEL[st]}</td>

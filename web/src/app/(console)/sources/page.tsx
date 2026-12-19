@@ -5,6 +5,7 @@ import { Copyable } from "@/components/console/copyable";
 import { searchHref } from "@/lib/shared/search-href";
 import { Empty, Led, PageHeader, Panel, StatTile } from "@/components/console/panel";
 import { StorageUnavailable } from "@/components/console/storage-error";
+import { TONE_COLOR } from "@/components/console/tone";
 import { Ago } from "@/components/console/ago";
 import { FeedDay, FeedList, FeedRow } from "@/components/console/feed";
 import { FilterTabs } from "@/components/console/filter-tabs";
@@ -19,7 +20,7 @@ import { flowText, outcomeText, parseSourceStatus, timeSkew, sourceStatusPhrase,
 import { countOf, SOURCES_FORMS } from "@/lib/shared/plural";
 import { fmtNum, formatTs } from "@/lib/shared/time";
 import { groupFeedByDay } from "@/lib/shared/feed";
-import { SEVERITY, severityTone } from "@/lib/shared/severity";
+import { BAND_LABEL, BAND_TONE, SEVERITY, severityBand } from "@/lib/shared/severity";
 import { RangeFilters } from "@/components/console/range-filters";
 import { SourceHealthFilters } from "@/components/console/source-health-filters";
 import { RangePicker } from "@/components/console/range-picker";
@@ -281,8 +282,6 @@ function SourceRow({ h, active, sp, now }: { h: SourceHealth; active: boolean; s
   );
 }
 
-const SEV_LABEL: Record<string, string> = { err: "критичная", warn: "высокая", neutral: "средняя", muted: "низкая" };
-
 function SourceFeed({ source, events, ranges, sp, now }: { source: string; events: EventRow[]; ranges: SourceRanges; sp: SearchParamsLike; now: Date }) {
   const feedText = describeChips(sourceFeedChips(ranges));
   return (
@@ -311,8 +310,9 @@ function SourceFeed({ source, events, ranges, sp, now }: { source: string; event
           {groupFeedByDay(events, (e) => e.received_at, now).map((g) => (
             <FeedDay key={g.key} heading={g.heading}>
               {g.items.map((e, i) => {
-                const tone = severityTone(SEVERITY.events, e.severity);
-                const hot = tone === "err" || tone === "warn";
+                const band = severityBand(SEVERITY.events, e.severity);
+                const tone = BAND_TONE[band];
+                const hot = band === "critical" || band === "high";
                 const outcome = outcomeText(e.outcome);
                 const target = e.object || (e.dst_ip ? `${e.dst_ip}:${e.dst_port}` : e.src_ip);
                 const skew = timeSkew(e.ts, e.received_at);
@@ -322,8 +322,8 @@ function SourceFeed({ source, events, ranges, sp, now }: { source: string; event
                     title={`${e.action || "—"}${outcome ? ` · ${outcome}` : ""}`}
                     badge={
                       <span className="flex shrink-0 items-center gap-1.5">
-                        <Badge variant="outline" className={cn("text-[11px]", hot ? (tone === "err" ? "text-[var(--status-err)]" : "text-[var(--status-warn)]") : "text-muted-foreground")}>
-                          {SEV_LABEL[tone] ?? "низкая"}
+                        <Badge variant="outline" className="text-[11px]" style={{ color: TONE_COLOR[tone] }}>
+                          {BAND_LABEL[band]}
                         </Badge>
                         {e.pii === 1 && <Badge variant="outline" className="text-[11px]">ПДн</Badge>}
                       </span>

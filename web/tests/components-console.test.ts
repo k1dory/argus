@@ -124,17 +124,19 @@ test("storage-error и бейджи: причина и подсказка; ур�
   assert.match(await pageText(h(storage.StorageUnavailable, { reason: "нет соединения", admin: true })), /Хранилище недоступно .*нет соединения/);
   assert.match(html(h(badges.LevelBadge, { level: "critical" })), /status-err/);
   assert.match(text(h(badges.LevelBadge, { level: "critical" })), /критический|critical/i);
-  assert.match(html(h(badges.StatusBadge, { status: "closed" })), /status-ok/);
+  assert.match(html(h(badges.StatusBadge, { status: "closed" })), /status-info/, "закрыт — синий");
+  assert.match(html(h(badges.StatusBadge, { status: "false_positive" })), /status-ok/, "ложное — зелёный");
   assert.match(text(h(badges.StatusBadge, { status: "closed" })), /закрыт/);
   assert.match(text(h(badges.StatusBadge, { status: "weird" })), /weird/, "неизвестный статус показывается как есть");
   assert.match(html(h(sev.SeverityBadge, { level: 12 })), /status-err/);
-  assert.match(html(h(sev.SeverityBadge, { level: 7 })), /status-warn/);
+  assert.match(html(h(sev.SeverityBadge, { level: 7 })), /status-high/);
+  assert.match(html(h(sev.SeverityBadge, { level: 4 })), /status-warn/, "средний уровень Wazuh — жёлтый");
   assert.match(html(h(sev.SeverityBadge, { level: 3 })), /text-muted-foreground/);
-  assert.equal(tone.toneFor(tone.LEVEL_TONE, "HIGH"), "warn");
+  assert.equal(tone.toneFor(tone.LEVEL_TONE, "HIGH"), "high");
   assert.equal(tone.toneFor(tone.STATUS_TONE, "nope"), "muted");
   assert.equal(tone.toneFor(tone.VULN_TONE, "Critical"), "err");
   assert.equal(tone.toneFor(tone.AGENT_STATUS_TONE, "active"), "ok");
-  assert.deepEqual([tone.ruleLevelTone(12), tone.ruleLevelTone(7), tone.ruleLevelTone(6)], ["err", "warn", "muted"]);
+  assert.deepEqual([tone.ruleLevelTone(12), tone.ruleLevelTone(7), tone.ruleLevelTone(6), tone.ruleLevelTone(3)], ["err", "high", "warn", "muted"]);
 });
 
 /* ===== Пагинация и сортировка ===== */
@@ -365,11 +367,11 @@ test("гистограмма: на узком экране выбор по не�
 });
 
 test("journal: гистограмма с подписями и ссылками корзин, raw-блок JSON/текст/пусто, лента с инцидентами и фильтры", () => {
-  const bar = (startMs: number, total: number, critical = 0, high = 0) => ({ bucket: NOW, low: total - critical - high, high, critical, total, startMs, endMs: startMs + 60_000, from: "2026-10-29T10:00", to: "2026-10-29T10:01" });
-  const hg = html(h(histogram.TimeHistogram, { bars: [bar(0, 10, 2, 3), bar(60_000, 0), bar(120_000, 5)], hrefFor: (b: { from: string }) => `/events?from=${b.from}`, bucketMinutes: 1, scale: SEVERITY.events, scaleMax: SEVERITY_MAX.events }));
+  const bar = (startMs: number, total: number, critical = 0, high = 0, medium = 0) => ({ bucket: NOW, low: total - critical - high, medium, high, critical, total, startMs, endMs: startMs + 60_000, from: "2026-10-29T10:00", to: "2026-10-29T10:01" });
+  const hg = html(h(histogram.TimeHistogram, { bars: [bar(0, 10, 2, 3, 1), bar(60_000, 0), bar(120_000, 5)], hrefFor: (b: { from: string }) => `/events?from=${b.from}`, bucketMinutes: 1, scale: SEVERITY.events, scaleMax: SEVERITY_MAX.events }));
   assert.match(hg, /aria-label="События по времени"/);
   assert.match(hg, /href="\/events\?from=2026-10-29T10:00"/);
-  assert.match(stripTags(hg), /критичные \(8–10\) 2 высокие \(5–7\) 3 остальные \(0–4\) 10 столбик — 1 мин/);
+  assert.match(stripTags(hg), /критичные \(8–10\) 2 высокие \(5–7\) 3 средние \(3–4\) 1 остальные \(0–2\) 9 столбик — 1 мин/);
   assert.equal((hg.match(/role="listitem"/g) ?? []).length, 3);
   assert.equal((hg.match(/data-critical/g) ?? []).length, 1, "столбик с критичными помечен точкой");
 
@@ -573,13 +575,18 @@ test("range-filters: значения из URL, поля числа/шкалы/�
 
 /* ===== Фундамент дизайна: бейджи, вкладки-фильтры, лента, время ===== */
 
-test("бейджи: критичный и высокий — заливкой, слова не моно; «новый» — info; «низкий» — не как отключённый", () => {
+test("бейджи: критичный — заливкой, высокий — оранжевым контуром, средний — жёлтым; слова не моно; «новый» — фиолетовый; «низкий» — не как отключённый", () => {
   const crit = html(h(badges.LevelBadge, { level: "critical" }));
   assert.match(crit, /bg-\[var\(--status-err\)\] /, "критичный — заливка");
-  assert.match(html(h(badges.LevelBadge, { level: "high" })), /bg-\[var\(--status-warn\)\] /);
+  const high = html(h(badges.LevelBadge, { level: "high" }));
+  assert.match(high, /text-\[var\(--status-high\)\]/, "высокий — оранжевый");
+  assert.doesNotMatch(high, /bg-\[var\(--status-high\)\] /, "высокий — контур, не заливка: отличим от красного формой");
+  const medium = html(h(badges.LevelBadge, { level: "medium" }));
+  assert.match(medium, /text-\[var\(--status-warn\)\]/, "средний — жёлтый");
+  assert.doesNotMatch(medium, /bg-\[var\(--status-warn\)\] /, "средний — контур");
   assert.doesNotMatch(crit, /font-mono/);
   assert.doesNotMatch(html(h(badges.StatusBadge, { status: "new" })), /font-mono/);
-  assert.match(html(h(badges.StatusBadge, { status: "new" })), /status-info/);
+  assert.match(html(h(badges.StatusBadge, { status: "new" })), /status-new/);
   assert.equal(tone.toneFor(tone.LEVEL_TONE, "low") === "muted", false);
   assert.match(html(h(badges.LevelBadge, { level: "low" })), / text-\[var\(--fg-2\)\]/, "низкий — читаемый текст, не приглушённый");
 });
