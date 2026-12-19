@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import Link from "next/link";
+import Link from "@/components/console/link";
 import { Scale } from "lucide-react";
 import { Empty, PageHeader, Panel, StatTile } from "@/components/console/panel";
 import { LevelBadge } from "@/components/console/incident-badges";

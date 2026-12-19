@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import Link from "next/link";
+import Link from "@/components/console/link";
 import { profileIp, type IpMark } from "@/lib/shared/ip-profile";
 import { ipMarks } from "@/lib/ip-profiles";
 import { IpMarker } from "@/components/console/ip-marker";

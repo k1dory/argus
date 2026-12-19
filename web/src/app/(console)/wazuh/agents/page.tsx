@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import Link from "next/link";
+import Link from "@/components/console/link";
 import { Copyable } from "@/components/console/copyable";
 import { Ago } from "@/components/console/ago";
 import { Empty, PageHeader, Panel, StatTile } from "@/components/console/panel";

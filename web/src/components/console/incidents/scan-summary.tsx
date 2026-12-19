@@ -2,7 +2,7 @@
 // группы по уровню и числу адресов, раскрытая подсеть, групповые действия) —
 // в раскрывающемся блоке. Серверный компонент; раскрыт сам, если в адресе
 // выбрана подсеть или страница групп.
-import Link from "next/link";
+import Link from "@/components/console/link";
 import { ChevronRight } from "lucide-react";
 import { Ago } from "@/components/console/ago";
 import { LevelBadge, StatusBadge } from "@/components/console/incident-badges";

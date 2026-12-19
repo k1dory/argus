@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { Pause, Play } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { refreshOnReturn, refreshOnTick } from "@/lib/shared/auto-refresh";
 
 /**
  * Обновление серверных данных по таймеру: router.refresh перерисовывает RSC
@@ -17,16 +18,27 @@ export function AutoRefresh({ seconds, label = "автообновление" }:
   const [hidden, setHidden] = useState(false);
   const [left, setLeft] = useState(seconds);
   const scrollRef = useRef<number | null>(null);
+  // Время последнего обновления и признак «ещё идёт» — для решений в обработчиках,
+  // без перезапуска эффектов (pending в зависимостях дал бы второе обновление на том же нуле).
+  const lastRef = useRef(0);
+  const pendingRef = useRef(false);
   const valid = Number.isFinite(seconds) && seconds >= 5;
   const active = valid && !paused && !hidden;
 
+  // Отсчёт от загрузки страницы: она сама и есть свежие данные.
+  useEffect(() => {
+    lastRef.current = Date.now();
+  }, []);
+
   const refresh = useCallback(() => {
+    lastRef.current = Date.now();
     scrollRef.current = window.scrollY;
     start(() => router.refresh());
   }, [router]);
 
   // После обновления возвращаем прокрутку туда, где была (DOM — внешняя система).
   useEffect(() => {
+    pendingRef.current = pending;
     if (!pending && scrollRef.current != null) {
       const y = scrollRef.current;
       scrollRef.current = null;
@@ -34,7 +46,8 @@ export function AutoRefresh({ seconds, label = "автообновление" }:
     }
   }, [pending]);
 
-  // Фоновая вкладка — пауза; возврат во вкладку — сразу обновить и начать отсчёт заново.
+  // Фоновая вкладка — пауза; возврат во вкладку — обновить и начать отсчёт заново,
+  // если с прошлого обновления прошёл полный интервал (иначе отсчёт продолжается).
   const pausedRef = useRef(paused);
   useEffect(() => {
     pausedRef.current = paused;
@@ -44,7 +57,7 @@ export function AutoRefresh({ seconds, label = "автообновление" }:
     const onVis = () => {
       const h = document.visibilityState === "hidden";
       setHidden(h);
-      if (!h && !pausedRef.current) {
+      if (!h && !pausedRef.current && refreshOnReturn(lastRef.current, Date.now(), seconds) && !pendingRef.current) {
         refresh();
         setLeft(seconds);
       }
@@ -61,7 +74,7 @@ export function AutoRefresh({ seconds, label = "автообновление" }:
     return () => clearInterval(t);
   }, [active, seconds]);
   useEffect(() => {
-    if (active && left === 0) refresh();
+    if (refreshOnTick(left, active, pendingRef.current)) refresh();
   }, [active, left, refresh]);
 
   if (!valid) return null;

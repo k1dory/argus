@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import Link from "next/link";
+import Link from "@/components/console/link";
 import { LayoutDashboard } from "lucide-react";
 import { Ago } from "@/components/console/ago";
 import { Empty, PageHeader, Panel } from "@/components/console/panel";

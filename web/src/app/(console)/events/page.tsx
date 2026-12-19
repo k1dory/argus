@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import Link from "next/link";
+import Link from "@/components/console/link";
 import { TriangleAlert, X } from "lucide-react";
 import { DownloadButton } from "@/components/console/download-button";
 import { FilterTabs } from "@/components/console/filter-tabs";

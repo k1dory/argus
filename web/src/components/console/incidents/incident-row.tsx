@@ -5,7 +5,7 @@
 // Отличие от общего FeedRow: третья строка (короткий вердикт или итог
 // закрытия), правая колонка из двух строк (время + срок/ответственный) и
 // полоса без фона для «высокого». Кандидат на расширение FeedRow (extra, stripe).
-import Link from "next/link";
+import Link from "@/components/console/link";
 import { CircleCheck, CircleDot, EyeOff, OctagonAlert, TriangleAlert, type LucideIcon } from "lucide-react";
 import { Ago } from "@/components/console/ago";
 import { LevelBadge, StatusBadge } from "@/components/console/incident-badges";

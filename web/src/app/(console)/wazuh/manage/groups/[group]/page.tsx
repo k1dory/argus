@@ -1,4 +1,4 @@
-import Link from "next/link";
+import Link from "@/components/console/link";
 import { notFound } from "next/navigation";
 import { Empty, PageHeader, Panel } from "@/components/console/panel";
 import { GroupConfEditor } from "@/components/console/manage-forms";

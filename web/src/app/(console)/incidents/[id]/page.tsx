@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import Link from "next/link";
+import Link from "@/components/console/link";
 import { notFound } from "next/navigation";
 import { ArrowDown, CheckCheck, EyeOff, ListTree } from "lucide-react";
 import { ResponseLog } from "@/components/console/response-log";

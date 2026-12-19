@@ -1,4 +1,4 @@
-import Link from "next/link";
+import Link from "@/components/console/link";
 import { ChevronRight } from "lucide-react";
 import { fmtNum, formatAxisTs } from "@/lib/shared/time";
 import { bucketLabel, compactNum, niceCeil, timeTicks } from "@/lib/shared/histogram";

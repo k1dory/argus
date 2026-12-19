@@ -48,7 +48,7 @@ export type QueryMocks = {
   agentVerdictsFor: (incidentId: string, limit?: number) => Promise<Record<string, unknown>[]>;
   agentVerdictBySession: (incidentId: string, sessionId: string) => Promise<Record<string, unknown> | null>;
   /** Запросы страниц консоли (обзор, лента, источники, правила, настройки): по умолчанию — пусто. */
-  incidentStats: () => Promise<{ total: number; open: number; escalated: number; pii: number }>;
+  incidentStats: () => Promise<{ total: number; open: number; escalated: number; pii: number; criticalOpen?: number }>;
   incidentQueueStats: (user: string) => Promise<import("../src/lib/argus-queries").IncidentQueueStats>;
   scanSummary: (filter?: unknown) => Promise<import("../src/lib/argus-queries").ScanSummary>;
   eventsByClass: (hours: number) => Promise<{ source_class: string; count: number; sources: number }[]>;
@@ -164,7 +164,7 @@ export function installNextMocks(): Mocks {
     saveAgentVerdict: async () => undefined,
     agentVerdictsFor: async () => [],
     agentVerdictBySession: async () => null,
-    incidentStats: async () => ({ total: 0, open: 0, escalated: 0, pii: 0 }),
+    incidentStats: async () => ({ total: 0, open: 0, escalated: 0, pii: 0, criticalOpen: 0 }),
     incidentQueueStats: async () => ({ total: 0, criticalOpen: 0, overdue: 0, unassigned: 0, mine: 0, scans: { criticalOpen: 0, overdue: 0, unassigned: 0, mine: 0 } }),
     // По умолчанию сводка сканов — из подменённых групп, чтобы тесты групп не задавали её отдельно.
     scanSummary: async () => {
@@ -195,6 +195,8 @@ export function installNextMocks(): Mocks {
   );
   inject(argusQueries, {
     ...delegate,
+    // Краткие строки консоли — тем же подменённым списком: тесты задают incidentsList.
+    incidentBriefs: (filter: unknown) => queries.incidentsList(filter),
     IncidentWorkflowError: class IncidentWorkflowError extends Error {},
     INCIDENT_STATUSES: shared.INCIDENT_STATUSES,
     EXCEPTION_FIELDS: shared.EXCEPTION_FIELDS,

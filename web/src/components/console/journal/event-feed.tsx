@@ -1,14 +1,14 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import Link from "next/link";
+import Link from "@/components/console/link";
 import {
   Activity, ArrowLeftRight, ArrowRight, Box, ChevronRight, Cpu, FileText, LogIn, Minus, Pause, Plus, Radio, Server, ShieldAlert, Siren, UserCog, type LucideIcon,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { journalHref, withTerm, type IncidentRef, type JournalEvent, type JournalFilters, type JournalPatch, type TailState } from "@/lib/shared/journal";
-import { errorStatus, MAX_ROWS, nextStatus, pollTail, TAIL_EVERY_MS, tailStatusText, type TailStatus } from "@/lib/shared/tail-poll";
+import { journalHref, rawDeferred, withTerm, type IncidentRef, type JournalEvent, type JournalFilters, type JournalPatch, type TailState } from "@/lib/shared/journal";
+import { errorStatus, MAX_ROWS, nextStatus, pollTail, retryDelayMs, TAIL_EVERY_MS, tailStatusText, type TailStatus } from "@/lib/shared/tail-poll";
 import { SEVERITY, severityTone } from "@/lib/shared/severity";
 import { LEVEL_TONE, STATUS_TONE, TONE_CLASS, toneFor } from "@/components/console/tone";
 import { INCIDENT_LEVEL_LABELS } from "@/lib/shared/labels";
@@ -19,7 +19,7 @@ import { actionTitle, eventImportance, eventKind, isBadOutcome, outcomeWord, typ
 import { queryFieldLabel } from "@/lib/shared/query-fields";
 import { toDtParam } from "@/lib/shared/journal";
 import { FeedDay } from "@/components/console/feed";
-import { RawBlock } from "./raw-block";
+import { DeferredRawBlock, RawBlock } from "./raw-block";
 import { AddressDetails, AddressSummary, eventAddresses } from "./ip-context";
 
 type Props = {
@@ -65,32 +65,49 @@ export function EventFeed({ initial, incidents: initialIncidents, filters, curso
   }, [filters]);
 
   // Опрос без наложения: следующий такт планируется только после завершения
-  // предыдущего (setTimeout после await), скрытая вкладка такт пропускает.
+  // предыдущего (setTimeout после await), скрытая вкладка такт пропускает и
+  // при возврате опрашивает сразу; ошибки подряд растягивают паузу (retryDelayMs).
   useEffect(() => {
     if (!live || !liveAllowed) return;
     const ctrl = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const run = async () => {
-      if (!document.hidden) {
-        try {
-          const r = await tick(ctrl.signal);
-          if (ctrl.signal.aborted) return;
-          setStatus((prev) => nextStatus(prev, r));
-          if (r.throttled && !ctrl.signal.aborted) {
-            timer = setTimeout(run, r.throttled * 1000);
-            return;
-          }
-        } catch (e) {
-          if (ctrl.signal.aborted) return;
-          setStatus((prev) => errorStatus(prev, e));
-        }
-      }
-      if (!ctrl.signal.aborted) timer = setTimeout(run, TAIL_EVERY_MS);
+    let failures = 0;
+    let waiting = false;
+    const schedule = (ms: number) => {
+      clearTimeout(timer);
+      timer = setTimeout(run, ms);
     };
-    timer = setTimeout(run, 0);
+    const run = async () => {
+      if (ctrl.signal.aborted) return;
+      if (document.hidden) {
+        waiting = true; // такт отложен до возврата во вкладку (visibilitychange)
+        return;
+      }
+      waiting = false;
+      let delay = TAIL_EVERY_MS;
+      try {
+        const r = await tick(ctrl.signal);
+        if (ctrl.signal.aborted) return;
+        failures = 0;
+        setStatus((prev) => nextStatus(prev, r));
+        if (r.throttled) delay = r.throttled * 1000;
+      } catch (e) {
+        if (ctrl.signal.aborted) return;
+        failures += 1;
+        delay = retryDelayMs(failures);
+        setStatus((prev) => errorStatus(prev, e));
+      }
+      if (!ctrl.signal.aborted) schedule(delay);
+    };
+    const onVisible = () => {
+      if (!document.hidden && waiting) schedule(0);
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    schedule(0);
     return () => {
       ctrl.abort();
       clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisible);
     };
   }, [live, liveAllowed, tick]);
 
@@ -356,7 +373,7 @@ function EventDetail({ e, addresses, incidents, filters, engineUp }: { e: Journa
         </section>
         <section aria-label="Сырое событие" className="min-w-0">
           <h3 className="mb-2 text-[13px] font-semibold">Сырое событие <span className="font-normal text-[var(--text-tertiary)]">· как пришло от источника</span></h3>
-          <RawBlock raw={e.raw} source={e.source} />
+          {rawDeferred(e) ? <DeferredRawBlock event={e} source={e.source} /> : <RawBlock raw={e.raw} source={e.source} />}
         </section>
       </div>
     </div>

@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import Link from "next/link";
+import Link from "@/components/console/link";
 import { Inbox, SlidersHorizontal, X } from "lucide-react";
 import { RefreshDataButton } from "@/components/console/refresh-data-button";
 import { Pager } from "@/components/console/pager";
@@ -17,7 +17,7 @@ import { attackFormOptions } from "@/lib/shared/attack";
 import { GROUP_ACTION_MAX, GROUP_ROWS_PAGE, isSubnetKey } from "@/lib/shared/scan-groups";
 import { ROLE_RANK } from "@/lib/shared/incidents";
 import { safeQuery } from "@/lib/clickhouse";
-import { INCIDENT_STATUSES, incidentBlockStates, incidentClosuresFor, incidentQueueStats, incidentsList, scanGroupIncidents, scanGroups, scanSummary, verdictsFor } from "@/lib/argus-queries";
+import { INCIDENT_STATUSES, incidentBlockStates, incidentClosuresFor, incidentQueueStats, incidentBriefs, scanGroupIncidents, scanGroups, scanSummary, verdictsFor } from "@/lib/argus-queries";
 import { isIncidentStatus, verdictState } from "@/lib/shared/incidents";
 import { REACTION_SECONDS } from "@/lib/shared/incident-sla";
 import { incidentUrgency, isFinalStatus, plural } from "@/lib/shared/incident-view";
@@ -79,7 +79,7 @@ export default async function IncidentsPage({ searchParams }: PageProps<"/incide
 
   const r = await safeQuery(async () => {
     const [list, stats] = await Promise.all([
-      incidentsList({ status, level, q, rule, page, queue, user: session.user, groupScans: !scansList, ranges, sort: "priority" }),
+      incidentBriefs({ status, level, q, rule, page, queue, user: session.user, groupScans: !scansList, ranges, sort: "priority" }),
       incidentQueueStats(session.user),
     ]);
     return { list, stats };
@@ -286,7 +286,7 @@ function QueueTiles({ stats, withScans }: { stats: Stats; withScans: boolean }) 
   );
 }
 
-type ListRow = Awaited<ReturnType<typeof incidentsList>>["rows"][number];
+type ListRow = Awaited<ReturnType<typeof incidentBriefs>>["rows"][number];
 
 /** Лента очереди: сначала «Срочные» (тот же порядок, что ORDER BY запроса), затем по дням. */
 function QueueFeed({ rows, now, note }: { rows: ListRow[]; now: Date; note: (row: ListRow) => IncidentRowNote | undefined }) {

@@ -11,7 +11,7 @@
 //       </FeedDay>
 //     ))}
 //   </FeedList>
-import Link from "next/link";
+import Link from "@/components/console/link";
 import type { LucideIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { TONE_COLOR, type Tone } from "./tone";

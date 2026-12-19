@@ -1,4 +1,4 @@
-import Link from "next/link";
+import Link from "@/components/console/link";
 import { Empty, PageHeader, Panel } from "@/components/console/panel";
 import { ServiceUnavailable } from "@/components/console/service-unavailable";
 import { StatusBadge } from "../../_shared/status-badge";

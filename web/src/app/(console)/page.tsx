@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import Link from "next/link";
+import Link from "@/components/console/link";
 import { Suspense } from "react";
 import { AlertsSeriesChart, TacticsChart, TopRulesChart } from "@/components/console/charts";
 import { AutoRefresh } from "@/components/console/auto-refresh";
@@ -9,7 +9,7 @@ import { ChartSkeleton, PanelSkeleton, StatRowSkeleton } from "@/components/cons
 import { StorageUnavailable } from "@/components/console/storage-error";
 import { parseRange, RANGES, safeQuery, type RangeKey } from "@/lib/clickhouse";
 import { alertsSeries, overviewStats, topRules, topTactics } from "@/lib/queries";
-import { eventsByClass, incidentsList, incidentStats, sourcesHealthReport, type ClassCount, type IncidentRow, type SourceHealth } from "@/lib/argus-queries";
+import { eventsByClass, incidentBriefs, incidentStats, sourcesHealthReport, type ClassCount, type IncidentBrief, type SourceHealth } from "@/lib/argus-queries";
 import { engineState } from "@/lib/clickhouse";
 import { fmtNum, isLongRange } from "@/lib/shared/time";
 import { groupFeedByDay } from "@/lib/shared/feed";
@@ -94,8 +94,9 @@ async function SiemOverview({ range }: { range: RangeKey }) {
         incidentStats(),
         eventsByClass(RANGES[range].hours),
         sourcesHealthReport(),
-        incidentsList({ queue: "open", level: "critical", pageSize: 10 }),
-        incidentsList({ pageSize: 10 }),
+        // Итоги обоих списков — из incidentStats (один проход по представлению вместо трёх).
+        incidentBriefs({ queue: "open", level: "critical", pageSize: 10 }, { count: false }),
+        incidentBriefs({ pageSize: 10 }, { count: false }),
       ]),
     ),
     engineState(),
@@ -126,7 +127,7 @@ async function SiemOverview({ range }: { range: RangeKey }) {
         intakeStopped={sources.length > 0 && eps === 0}
         escalated={inc.escalated}
         critical={critical.rows}
-        criticalTotal={critical.total}
+        criticalTotal={inc.criticalOpen}
         now={now}
       />
 
@@ -134,9 +135,9 @@ async function SiemOverview({ range }: { range: RangeKey }) {
         <StatTile
           label="Открыто сейчас"
           value={fmtNum(inc.open)}
-          tone={critical.total > 0 || inc.escalated > 0 ? "err" : inc.open > 0 ? "warn" : "ok"}
+          tone={inc.criticalOpen > 0 || inc.escalated > 0 ? "err" : inc.open > 0 ? "warn" : "ok"}
           href="/incidents?queue=open"
-          sub={critical.total > 0 ? `из них критичных: ${fmtNum(critical.total)}` : "за всё время, без учёта периода"}
+          sub={inc.criticalOpen > 0 ? `из них критичных: ${fmtNum(inc.criticalOpen)}` : "за всё время, без учёта периода"}
         />
         <StatTile
           label="Эскалировано сейчас"
@@ -163,7 +164,7 @@ async function SiemOverview({ range }: { range: RangeKey }) {
       </div>
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
-        <RecentIncidents rows={recent.rows} total={recent.total} now={now} />
+        <RecentIncidents rows={recent.rows} total={inc.total} now={now} />
         <ClassesPanel classes={classes} known={sources.map((s) => s.source_class)} period={period} />
       </div>
     </>
@@ -171,7 +172,7 @@ async function SiemOverview({ range }: { range: RangeKey }) {
 }
 
 const LEVEL_ICON: Record<string, LucideIcon> = { critical: OctagonAlert, high: TriangleAlert, medium: CircleAlert, low: Info };
-const incidentMeta = (i: IncidentRow): string[] => [i.actor_name, i.node, i.sources.join(", ")].filter(Boolean);
+const incidentMeta = (i: IncidentBrief): string[] => [i.actor_name, i.node, i.sources.join(", ")].filter(Boolean);
 
 /**
  * «Требует внимания»: по строке на проблему — отказ движка, молчащие
@@ -190,7 +191,7 @@ function Attention({
   sourcesTotal: number;
   intakeStopped: boolean;
   escalated: number;
-  critical: IncidentRow[];
+  critical: IncidentBrief[];
   criticalTotal: number;
   now: Date;
 }) {
@@ -252,7 +253,7 @@ function Attention({
   );
 }
 
-function RecentIncidents({ rows, total, now }: { rows: IncidentRow[]; total: number; now: Date }) {
+function RecentIncidents({ rows, total, now }: { rows: IncidentBrief[]; total: number; now: Date }) {
   return (
     <Panel
       label="Последние инциденты"

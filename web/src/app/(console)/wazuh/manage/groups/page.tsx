@@ -1,4 +1,4 @@
-import Link from "next/link";
+import Link from "@/components/console/link";
 import { Trash2 } from "lucide-react";
 import { Empty, PageHeader, Panel } from "@/components/console/panel";
 import { ServiceUnavailable } from "@/components/console/service-unavailable";

@@ -37,7 +37,7 @@ export function skipRequest(attrs: Record<string, unknown>): boolean {
  *  список с деревом app/ — новый маршрут без записи здесь не пройдёт CI. */
 export const ROUTES = [
   "/", "/actors", "/actors/[id]", "/actors/by-alias", "/actors/lookup",
-  "/api/auth/oidc/callback", "/api/auth/oidc/login", "/api/events/tail",
+  "/api/auth/oidc/callback", "/api/auth/oidc/login", "/api/events/raw", "/api/events/tail",
   "/api/incidents", "/api/incidents/[id]", "/api/incidents/[id]/markdown", "/api/incidents/agreement", "/api/incidents/labels",
   "/api/search", "/api/sources", "/api/triage/context", "/api/triage/schema", "/api/triage/sessions", "/api/triage/verdicts",
   "/api/v1/actors", "/api/v1/actors/[id]", "/api/v1/actors/[id]/report", "/api/v1/identities", "/api/v1/identities/[person]/aliases",

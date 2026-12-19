@@ -1,4 +1,4 @@
-import Link from "next/link";
+import Link from "@/components/console/link";
 import { Suspense } from "react";
 import { redirect } from "next/navigation";
 import { headers } from "next/headers";

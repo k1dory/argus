@@ -1,7 +1,7 @@
 // Журналы страницы «Настройки»: реагирование — лентой по дням (как в
 // референсе), действия — таблицей с заголовками и человеческими подписями.
 // Ничего не обрезается по ширине: длинные пояснения переносятся.
-import Link from "next/link";
+import Link from "@/components/console/link";
 import { FlaskConical, ShieldBan, ShieldCheck, ShieldX, Timer } from "lucide-react";
 import { Empty } from "@/components/console/panel";
 import { FeedDay, FeedList, FeedRow } from "@/components/console/feed";

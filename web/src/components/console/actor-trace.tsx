@@ -1,6 +1,6 @@
 // Сеансы субъекта (трассировка): сеанс → откуда → куда → действия, метки на
 // шкале сеанса (как в трейсинге). Серверный компонент: раскрытие — <details>, без JS.
-import Link from "next/link";
+import Link from "@/components/console/link";
 import { ChevronRight } from "lucide-react";
 import { LevelBadge } from "@/components/console/incident-badges";
 import { Empty, Led, Panel } from "@/components/console/panel";

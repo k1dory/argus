@@ -4,7 +4,7 @@ import "server-only";
 // параметризованный построитель, что у поиска (buildWhere), значения — только {pN:Type}.
 import { chQuery } from "./clickhouse";
 import { buildWhere, searchErrorMessage, SEARCH_SETTINGS, type SearchInput } from "./search";
-import { advanceCursor, formatTailCursor, ID_MAX, journalQuery, TAIL_SEAL_SEC, matchIncidents, toDtParam, type IncidentRef, type JournalEvent, type JournalFilters, type SeriesPoint, type TailCursor } from "./shared/journal";
+import { advanceCursor, formatTailCursor, ID_MAX, journalQuery, TAIL_SEAL_SEC, matchIncidents, toDtParam, type IncidentRef, type JournalEvent, type JournalFilters, type RawRef, type SeriesPoint, type TailCursor } from "./shared/journal";
 
 export type { JournalEvent };
 import { SEVERITY } from "./shared/severity";
@@ -23,10 +23,17 @@ export const TAIL_TS_SLACK_MIN = 60;
  *  Полностью одинаковые события в одну секунду неразличимы — это дубли. */
 const HID = "cityHash64(received_at, ts, source, node, action, outcome, actor_name, object, src_ip, src_port, dst_ip, dst_port, raw)";
 
-const SELECT = `toString(ts) AS time, toString(received_at) AS received,
+const COLUMNS = `toString(ts) AS time, toString(received_at) AS received,
   toString(${HID}) AS id,
   severity, source, source_class, vendor, product, action, outcome, actor_name, actor_kind, object, node, session_id,
-  src_ip, src_port, dst_ip, dst_port, proto, bytes, packets, value, unit, pii, attrs, raw`;
+  src_ip, src_port, dst_ip, dst_port, proto, bytes, packets, value, unit, pii, attrs`;
+/** Полная строка — контракт /api/events/tail без brief (API, скрипты). */
+const SELECT = `${COLUMNS}, raw`;
+/** Краткая строка ленты консоли: сырое событие (самое объёмное поле — запись
+ *  источника целиком) не передаётся, только его длина; текст догружается при
+ *  раскрытии строки (journalRaw). */
+// Без «'' AS raw»: ClickHouse подставил бы алиас в HID и WHERE — id строки изменился бы.
+const SELECT_BRIEF = `${COLUMNS}, toUInt32(length(raw)) AS raw_len`;
 
 function normalize(r: JournalEvent): JournalEvent {
   return {
@@ -39,6 +46,8 @@ function normalize(r: JournalEvent): JournalEvent {
     value: Number(r.value ?? 0),
     unit: String(r.unit ?? ""),
     pii: Number(r.pii),
+    raw: String(r.raw ?? ""),
+    ...(r.raw_len !== undefined ? { raw_len: Number(r.raw_len) } : {}),
     attrs: r.attrs && typeof r.attrs === "object" ? r.attrs : {},
   };
 }
@@ -115,7 +124,7 @@ export async function journalSearch(f: JournalFilters): Promise<JournalResult> {
     const unbounded = bounded ? buildWhere(toSearchInput({ ...f, sev: undefined, sevMax: undefined })) : null;
     const [rows, series, [s, h], tabSeries] = await Promise.all([
       chQuery<JournalEvent>(
-        `SELECT ${SELECT} FROM events WHERE ${built.where} ORDER BY ts DESC LIMIT {limit:UInt32} OFFSET {offset:UInt32}`,
+        `SELECT ${SELECT_BRIEF} FROM events WHERE ${built.where} ORDER BY ts DESC LIMIT {limit:UInt32} OFFSET {offset:UInt32}`,
         { ...built.params, limit: JOURNAL_PAGE_SIZE, offset: (page - 1) * JOURNAL_PAGE_SIZE },
         SEARCH_SETTINGS,
       ),
@@ -159,7 +168,7 @@ export type TailResult = {
  * порциями TAIL_LIMIT: всплеск больше лимита догоняется за несколько
  * запросов, а не теряется (раньше ORDER BY DESC LIMIT отдавал только верх).
  */
-export async function journalTail(f: JournalFilters, c: TailCursor): Promise<TailResult> {
+export async function journalTail(f: JournalFilters, c: TailCursor, opts: { brief?: boolean } = {}): Promise<TailResult> {
   const fromMs = Date.parse(c.at.replace(" ", "T") + "Z") - TAIL_TS_SLACK_MIN * 60_000;
   const built = buildWhere(toSearchInput({ ...f, from: toDtParam(fromMs), to: undefined }));
   const empty: TailResult = { rows: [], incidents: {}, cursor: formatTailCursor(c), more: false, pending: 0, error: built.error };
@@ -172,7 +181,7 @@ export async function journalTail(f: JournalFilters, c: TailCursor): Promise<Tai
   try {
     const rows = (
       await chQuery<JournalEvent>(
-        `SELECT ${SELECT} FROM events WHERE ${where} ORDER BY received_at ASC, ${HID} ASC LIMIT {limit:UInt32}`,
+        `SELECT ${opts.brief ? SELECT_BRIEF : SELECT} FROM events WHERE ${where} ORDER BY received_at ASC, ${HID} ASC LIMIT {limit:UInt32}`,
         { ...params, limit: TAIL_LIMIT },
         SEARCH_SETTINGS,
       )
@@ -193,6 +202,23 @@ export async function journalTail(f: JournalFilters, c: TailCursor): Promise<Tai
     console.error("journal tail:", e instanceof Error ? e.message : e);
     return { ...empty, error: searchErrorMessage(e) };
   }
+}
+
+/**
+ * Сырое событие одной строки ленты по ключу (время события, время приёма, id).
+ * ts — первый столбец ключа сортировки: читается одна гранула, а не окно ленты.
+ * null — строки нет (ушла по TTL или ключ чужой).
+ */
+export async function journalRaw(ref: RawRef): Promise<string | null> {
+  const rows = await chQuery<{ raw: string }>(
+    `SELECT raw FROM events
+      WHERE ts = toDateTime64({time:String}, 3, 'UTC') AND received_at = toDateTime({received:String}, 'UTC')
+        AND ${HID} = toUInt64({id:String})
+      LIMIT 1`,
+    { time: ref.time, received: ref.received, id: ref.id },
+    SEARCH_SETTINGS,
+  );
+  return rows[0]?.raw ?? null;
 }
 
 /** Инциденты, к которым относятся события страницы: один запрос по окну и источникам, сопоставление — matchIncidents. */

@@ -1,5 +1,5 @@
 import { cn } from "@/lib/utils";
-import Link from "next/link";
+import Link from "@/components/console/link";
 import { ArrowLeft, Info, OctagonAlert, TriangleAlert, type LucideIcon } from "lucide-react";
 import { TONE_COLOR, type Tone } from "./tone";
 

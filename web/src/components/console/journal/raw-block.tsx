@@ -1,8 +1,9 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Check, Copy } from "lucide-react";
-import { prettyRaw, tokenizeJsonLine, type JsonToken } from "@/lib/shared/journal";
+import { prettyRaw, rawUrl, tokenizeJsonLine, type JsonToken, type RawRef } from "@/lib/shared/journal";
+import { loadRaw } from "@/lib/shared/raw-loader";
 
 const TOKEN_CLASS: Record<JsonToken["t"], string> = {
   key: "text-fn",
@@ -71,4 +72,29 @@ export function RawBlock({ raw, source }: { raw: string; source: string }) {
       </figure>
     </div>
   );
+}
+
+/**
+ * Сырое событие, которого нет в строке ленты (краткое представление, raw_len > 0):
+ * догружается при раскрытии строки — компонент монтируется только тогда.
+ */
+export function DeferredRawBlock({ event, source }: { event: RawRef; source: string }) {
+  const key = rawUrl(event);
+  const [state, setState] = useState<{ key: string; raw?: string; error?: string } | null>(null);
+  useEffect(() => {
+    let live = true;
+    loadRaw(event).then(
+      (raw) => live && setState({ key, raw }),
+      (e: unknown) => live && setState({ key, error: e instanceof Error ? e.message : "ошибка" }),
+    );
+    return () => {
+      live = false;
+    };
+    // event — объект строки; ключ запроса однозначно задаётся key.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key]);
+  const current = state?.key === key ? state : null;
+  if (current?.raw !== undefined) return <RawBlock raw={current.raw} source={source} />;
+  if (current?.error) return <p role="alert" className="rounded-[10px] border border-dashed border-[var(--border-strong)] px-4 py-6 text-[13px] text-err">Сырое событие не загрузилось: {current.error}. Сверните и раскройте строку, чтобы повторить.</p>;
+  return <p className="rounded-[10px] border border-dashed border-[var(--border-strong)] px-4 py-6 text-[13px] text-[var(--text-tertiary)]" aria-busy="true">Загружаю сырое событие…</p>;
 }

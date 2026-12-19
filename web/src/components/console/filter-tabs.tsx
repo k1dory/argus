@@ -2,7 +2,7 @@
 // заливка; счётчики справа от подписи; вкладка с нулём — неактивна.
 // Отдельная «флаг»-вкладка слева (например, «Отмеченные») — с рамкой
 // и тоном ошибки, когда выбрана. Серверный компонент, без состояния.
-import Link from "next/link";
+import Link from "@/components/console/link";
 import { Flag, type LucideIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { fmtNum } from "@/lib/shared/time";

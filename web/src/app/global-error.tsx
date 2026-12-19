@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect } from "react";
-import Link from "next/link";
+import Link from "@/components/console/link";
 
 /**
  * Ошибка корневого layout: здесь нет ни globals.css, ни шрифтов — только

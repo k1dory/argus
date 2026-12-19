@@ -1,4 +1,4 @@
-import Link from "next/link";
+import Link from "@/components/console/link";
 import { ArrowRight } from "lucide-react";
 import { profileIp } from "@/lib/shared/ip-profile";
 import { IpMarker } from "../ip-marker";

@@ -1,4 +1,4 @@
-import Link from "next/link";
+import Link from "@/components/console/link";
 import type { Element, ElementContent, Root } from "hast";
 import { profileIp } from "@/lib/shared/ip-profile";
 

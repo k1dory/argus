@@ -219,8 +219,33 @@ export type JournalEvent = {
   unit: string;
   pii: number;
   attrs: Record<string, string>;
+  /** Сырое событие. В кратком представлении ленты (brief) — пустое, см. raw_len. */
   raw: string;
+  /** Только в кратком представлении: длина сырого события; сам текст — GET /api/events/raw по rawRef. */
+  raw_len?: number;
 };
+
+/** Сырое событие не пришло со строкой, но у источника оно есть — догрузить при раскрытии. */
+export function rawDeferred(e: Pick<JournalEvent, "raw" | "raw_len">): boolean {
+  return e.raw === "" && (e.raw_len ?? 0) > 0;
+}
+
+const RAW_TIME_RE = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d{1,3})?$/;
+const RAW_RECEIVED_RE = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/;
+
+/** Ключ строки для /api/events/raw: время события, время приёма и хеш строки (id). */
+export type RawRef = { time: string; received: string; id: string };
+
+export function rawUrl(e: RawRef): string {
+  return `/api/events/raw?${new URLSearchParams({ time: e.time, received: e.received, id: e.id }).toString()}`;
+}
+
+export function parseRawRef(sp: URLSearchParams): RawRef | null {
+  const time = sp.get("time") ?? "", received = sp.get("received") ?? "", id = sp.get("id") ?? "";
+  if (!RAW_TIME_RE.test(time) || !RAW_RECEIVED_RE.test(received) || !/^\d{1,20}$/.test(id)) return null;
+  if (id.length === 20 && id > ID_MAX) return null;
+  return { time, received, id };
+}
 
 
 export type IncidentRef = {

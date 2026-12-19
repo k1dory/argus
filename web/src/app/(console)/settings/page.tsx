@@ -1,4 +1,4 @@
-import Link from "next/link";
+import Link from "@/components/console/link";
 import { Bell, ShieldAlert, ShieldMinus, ShieldOff, Undo2, XCircle } from "lucide-react";
 import { PasswordForm } from "@/components/console/password-form";
 import { TotpControls } from "@/components/console/totp-form";

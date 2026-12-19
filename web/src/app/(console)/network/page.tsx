@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import Link from "next/link";
+import Link from "@/components/console/link";
 import { ArrowUpRight, ChevronDown, RotateCcw, Search, SearchX, Tags } from "lucide-react";
 import { Copyable } from "@/components/console/copyable";
 import { IpEditor, IpCommentForm } from "@/components/console/ip-forms";

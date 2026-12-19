@@ -1,4 +1,4 @@
-import Link from "next/link";
+import Link from "@/components/console/link";
 import { Led } from "@/components/console/panel";
 import { clickhouseState, engineState } from "@/lib/clickhouse";
 

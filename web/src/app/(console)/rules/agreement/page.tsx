@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import Link from "next/link";
+import Link from "@/components/console/link";
 import { Empty, PageHeader, Panel, StatTile } from "@/components/console/panel";
 import { StorageUnavailable } from "@/components/console/storage-error";
 import { FilterTabs } from "@/components/console/filter-tabs";

@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import Link from "next/link";
+import Link from "@/components/console/link";
 import { Activity, PlugZap, RadioTower } from "lucide-react";
 import { Copyable } from "@/components/console/copyable";
 import { searchHref } from "@/lib/shared/search-href";

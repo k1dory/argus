@@ -311,6 +311,14 @@ paths:
         - $ref: "#/components/parameters/Range"
         - $ref: "#/components/parameters/From"
         - $ref: "#/components/parameters/To"
+        - name: brief
+          in: query
+          description: |
+            `1` — краткие строки, как у ленты консоли: `raw` пустой, `raw_len` — длина сырого
+            события; текст — `GET /api/events/raw` по `time`, `received`, `id` строки.
+          schema:
+            type: string
+            enum: ["1"]
       responses:
         "200":
           description: Порция событий.
@@ -329,6 +337,71 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/OutOfScope" }
         "429": { $ref: "#/components/responses/TooManyRequests" }
+
+  /api/events/raw:
+    get:
+      tags: [search]
+      summary: Сырое событие строки журнала
+      description: |
+        Текст `raw` одной строки ленты `/events` или tail с `brief=1` — догружается при раскрытии
+        строки. Ключ — поля строки `time`, `received`, `id`. Ответ кэшируется браузером
+        (`Cache-Control: private, max-age=300`): событие неизменяемо. Сессии разбора маршрут закрыт.
+      operationId: eventRaw
+      security:
+        - cookieSession: []
+        - apiToken: []
+      parameters:
+        - name: time
+          in: query
+          required: true
+          description: Время события строки (`time`), UTC.
+          schema:
+            type: string
+            pattern: '^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d{1,3})?$'
+          example: "2026-10-24 12:00:00.123"
+        - name: received
+          in: query
+          required: true
+          description: Время приёма строки (`received`), UTC.
+          schema:
+            type: string
+            pattern: '^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$'
+          example: "2026-10-24 12:00:01"
+        - name: id
+          in: query
+          required: true
+          description: Идентификатор строки (`id`, UInt64 строкой).
+          schema:
+            type: string
+            pattern: '^\d{1,20}$'
+      responses:
+        "200":
+          description: Сырое событие.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [raw]
+                properties:
+                  raw: { type: string }
+        "400":
+          description: Ключ строки не разобран.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/OutOfScope" }
+        "404":
+          description: Строки нет (ушла по сроку хранения или ключ не от этой строки).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503":
+          description: Хранилище недоступно.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
 
   /api/incidents:
     get:
@@ -1648,7 +1721,13 @@ components:
         attrs:
           type: object
           additionalProperties: { type: string }
-        raw: { type: string }
+        raw:
+          type: string
+          description: Сырое событие; при `brief=1` — пустая строка (см. `raw_len`).
+        raw_len:
+          type: integer
+          minimum: 0
+          description: Только при `brief=1` — длина сырого события; текст — `GET /api/events/raw`.
     IncidentRef:
       type: object
       description: Инцидент, к которому относится событие (по источнику, окну и узлу/субъекту).

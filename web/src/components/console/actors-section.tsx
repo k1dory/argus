@@ -2,7 +2,7 @@
 // переключатель периода вкладками, ячейка персоны в две строки, таблица в
 // колодце. Серверные компоненты без состояния. Кандидаты в общий фундамент
 // (PersonCell, DataWell) — см. ревью раздела, п. 5.
-import Link from "next/link";
+import Link from "@/components/console/link";
 import { FilterTabs } from "@/components/console/filter-tabs";
 import { Badge } from "@/components/ui/badge";
 import { Table } from "@/components/ui/table";

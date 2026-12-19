@@ -75,6 +75,10 @@ test("чтение: запросы инцидентов, журнала, ста�
   const list = await a.incidentsList({});
   assert.deepEqual(Object.keys(list).sort(), ["page", "pageSize", "rows", "total"]);
   for (const queue of ["open", "mine", "unassigned", "overdue"] as const) await a.incidentsList({ queue, user: "admin", status: "new", level: "high", q: RUN, page: 2, pageSize: 10 });
+  // Краткие строки консоли — тем же представлением, только столбцы строки очереди.
+  const brief = await a.incidentBriefs({});
+  assert.equal(brief.total, list.total);
+  assert.equal((await a.incidentBriefs({ pageSize: 10 }, { count: false })).total, -1);
   assert.equal(await a.incidentGet("INC-0"), null);
   assert.deepEqual(await a.incidentComments("INC-0"), []);
   assert.deepEqual(await a.incidentStateHistory("INC-0"), []);
@@ -132,11 +136,21 @@ test("журнал и поиск: лента, live-tail с курсором, п�
   const page = await journal().journalSearch(f);
   assert.equal(page.error, null, page.error ?? "");
   assert.ok(page.total >= 1800 && page.rows.length > 0 && page.series.length > 0);
+  // Краткая строка ленты: raw не выбирается, по ключу строки он находится той же строкой.
+  const row = page.rows[0];
+  assert.equal(row.raw, "");
+  assert.equal(typeof row.raw_len, "number");
+  const raw = await journal().journalRaw({ time: row.time, received: row.received, id: row.id });
+  assert.notEqual(raw, null, "ключ краткой строки находит событие");
+  assert.equal(raw!.length, row.raw_len);
+  assert.equal(await journal().journalRaw({ time: row.time, received: row.received, id: "1" }), null);
   const cursor = parseTailCursor("2000-01-01 00:00:00|0");
   assert.ok(cursor);
   const tail = await journal().journalTail({ ...f, range: "24h" }, cursor);
   assert.equal(tail.error, null, tail.error ?? "");
   assert.ok(tail.rows.length > 0 && tail.cursor.includes("|"));
+  const brief = await journal().journalTail({ ...f, range: "24h" }, cursor, { brief: true });
+  assert.deepEqual(brief.rows.map((r) => r.id), tail.rows.map((r) => r.id), "brief не меняет id строк (хеш по настоящему raw)");
   const s = search();
   for (const index of s.availableIndexes()) {
     const r = await s.search({ index, q: RUN, range: "24h", page: 1, facets: true });

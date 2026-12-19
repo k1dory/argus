@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import Link from "next/link";
+import Link from "@/components/console/link";
 import { Bell, BellOff, SearchX } from "lucide-react";
 import { ActionForm } from "@/components/console/action-form";
 import { AlertsExtraFields } from "@/components/console/alerts-filters";

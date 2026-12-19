@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import Link from "next/link";
+import Link from "@/components/console/link";
 import { notFound } from "next/navigation";
 import { Pencil } from "lucide-react";
 import { AutoRefresh } from "@/components/console/auto-refresh";

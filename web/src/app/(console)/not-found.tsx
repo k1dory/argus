@@ -1,4 +1,4 @@
-import Link from "next/link";
+import Link from "@/components/console/link";
 import type { Metadata } from "next";
 import { Button } from "@/components/ui/button";
 import { Led, Panel } from "@/components/console/panel";

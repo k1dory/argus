@@ -1,4 +1,4 @@
-import Link from "next/link";
+import Link from "@/components/console/link";
 import { FolderCog, Plus, RotateCw, ScrollText, X } from "lucide-react";
 import { Ago } from "@/components/console/ago";
 import { Empty, PageHeader, Panel, StatTile } from "@/components/console/panel";
