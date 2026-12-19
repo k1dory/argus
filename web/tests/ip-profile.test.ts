@@ -32,7 +32,7 @@ test("one IP identity across aliases, profiles, comments and network filters", (
   assert.equal(profileIp(" 2001:0DB8::0001 "), "2001:db8::1");
   assert.equal(profileIp("::ffff:c000:0241"), ip);
   assert.deepEqual(parseIpEdit(formData(raw)), { ok: true, value: {
-    ip, icon: "office", display: "Москва", tags: ["Офис", "VPN"], note: "Строка\n2", deleted: false, revision: "",
+    ip, icon: "office", display: "Москва", tags: ["Офис", "VPN"], note: "Строка\n2", host: "", owner: "", deleted: false, revision: "",
   } });
   assert.deepEqual(parseIpComment(formData({ ip: raw.ip, body: " <i>текст</i> " })), {
     ok: true, value: { ip, body: "<i>текст</i>" },
@@ -76,7 +76,52 @@ test("reject ambiguous icons, overlong fields and invisible controls, strip meta
   assert.equal(edit({ intent: "delete" }).ok, false);
   assert.equal(edit({ revision: "wat" }).ok, false);
   assert.deepEqual(edit({ intent: "delete", revision }), { ok: true,
-    value: { ip, revision, deleted: true, display: "", icon: "network", tags: [], note: "" } });
+    value: { ip, revision, deleted: true, display: "", icon: "network", tags: [], note: "", host: "", owner: "" } });
+  // Удаление сбрасывает и хост с ответственным, даже если форма их прислала.
+  assert.deepEqual(edit({ intent: "delete", revision, host: "gw", owner: "i.petrov" }), { ok: true,
+    value: { ip, revision, deleted: true, display: "", icon: "network", tags: [], note: "", host: "", owner: "" } });
+});
+
+test("host and owner: one hostname, a passport person id, nothing free-form", () => {
+  const edit = (values: Record<string, string>) => parseIpEdit(formData({ ...raw, ...values }));
+  for (const host of ["gw-01", "GW-01.Example.Local", "сервер-1.пример.рф", "a", "srv_02", "a".repeat(253)]) {
+    const r = edit({ host: " " + host + " ", owner: "i.petrov" });
+    assert.ok(r.ok && r.value.host === host && r.value.owner === "i.petrov", host);
+  }
+  for (const host of ["gw 01", "gw\n01", "-gw", "gw.", "gw\u202e", "<b>", "gw;rm", "a".repeat(254), "http://gw"]) {
+    assert.equal(edit({ host }).ok, false, host);
+  }
+  for (const owner of ["I.Petrov", "петров", "i petrov", "-x", "a".repeat(65), "x\u200b"]) {
+    assert.equal(edit({ owner }).ok, false, owner);
+  }
+  assert.ok(edit({ owner: "5bb4797a-75ff-4475-ac7b-8cf565e2538a" }).ok, "uuid id из паспорта");
+});
+
+test("owner must exist in the passport unless it is unchanged", async (t) => {
+  await auth.createSession("admin", "admin");
+  let current: object | null = null;
+  let person = false;
+  const sql: string[] = [];
+  t.mock.method(globalThis, "fetch", async (_input: URL, init: RequestInit) => {
+    const q = String(init.body);
+    sql.push(q);
+    if (q.includes("FROM console_ip_profiles")) return current ? Response.json(current) : new Response("");
+    if (q.includes("FROM identities")) return person ? Response.json({ person_id: "i.petrov", display: "Иван", kind: "person", team: "", note: "" }) : new Response("");
+    return new Response("");
+  });
+  const withOwner = formData({ ...raw, owner: "i.petrov", host: "gw-01" });
+  assert.match((await saveIpAction(prev, withOwner)).error ?? "", /нет в паспорте/);
+  assert.ok(!sql.some((q) => q.startsWith("INSERT")), "no write for unknown owner");
+  person = true;
+  assert.equal((await saveIpAction(prev, withOwner)).ok, true);
+  const insert = sql.find((q) => q.startsWith("INSERT INTO console_ip_profiles"));
+  assert.match(insert ?? "", /\{host:String\}, \{owner:String\}/);
+  // Персону удалили из паспорта — правка остальных полей не требует нового выбора.
+  person = false;
+  current = { ip, revision, owner: "i.petrov" };
+  sql.length = 0;
+  assert.equal((await saveIpAction(prev, formData({ ...raw, revision, owner: "i.petrov", display: "Иное" }))).ok, true);
+  assert.ok(!sql.some((q) => q.includes("FROM identities")));
 });
 
 test("role checks precede storage, audit omits notes, stale forms cannot overwrite changes", async (t) => {

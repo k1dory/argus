@@ -14,9 +14,13 @@ import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { requirePageSession } from "@/lib/auth";
 import { safeQuery } from "@/lib/clickhouse";
-import { ipComments, ipProfile, ipMarks, recentIpMarks } from "@/lib/ip-profiles";
+import { ipComments, ipIncidents, ipProfile, ipMarks, recentIpMarks, IP_INCIDENTS_SHOWN } from "@/lib/ip-profiles";
+import { getPerson, listPersonOptions } from "@/lib/actors";
+import { LevelBadge, StatusBadge } from "@/components/console/incident-badges";
+import { isIncidentStatus } from "@/lib/shared/incidents";
+import { plural } from "@/lib/shared/plural";
 import { networkTraffic, networkHref, parseNetworkParams, ADDRESS_LIMIT, type NetworkFilters } from "@/lib/network";
-import { formatTs } from "@/lib/shared/time";
+import { fmtNum, formatTs } from "@/lib/shared/time";
 import { ROLE_RANK } from "@/lib/shared/incidents";
 
 export const dynamic = "force-dynamic";
@@ -66,8 +70,55 @@ function Filters({ f, rawIp }: { f: NetworkFilters; rawIp: string }) {
   );
 }
 
+function Fact({ label, children }: { label: string; children: React.ReactNode }) {
+  return <div className="grid min-w-0 grid-cols-[7.5rem_minmax(0,1fr)] gap-2 text-sm"><dt className="text-muted-foreground">{label}</dt><dd className="min-w-0">{children}</dd></div>;
+}
+
+async function Owner({ id }: { id: string }) {
+  const person = await safeQuery(() => getPerson(id));
+  const name = person.ok && person.data ? person.data.display || person.data.person_id : null;
+  return <span className="inline-flex flex-wrap items-baseline gap-x-2">
+    <Link prefetch={false} className={link} href={`/actors/${encodeURIComponent(id)}`}>{name ?? id}</Link>
+    {name && name !== id && <span translate="no" className="font-mono text-xs text-muted-foreground">{id}</span>}
+    {person.ok && !person.data && <span className={hint}>нет в паспорте</span>}
+  </span>;
+}
+
+async function Incidents({ ip }: { ip: string }) {
+  const r = await safeQuery(() => ipIncidents(ip));
+  const all = `/incidents?q=${encodeURIComponent(ip)}`;
+  return (
+    <Panel id="ip-incidents" label={r.ok ? `Инциденты · ${fmtNum(r.data.total)}` : "Инциденты"}
+      meta="адрес — субъект или узел инцидента" bodyClassName={r.ok && r.data.rows.length ? "p-0" : undefined}
+      actions={r.ok && r.data.total > r.data.rows.length ? <Link prefetch={false} className={link + " text-xs"} href={all}>Все в очереди</Link> : undefined}>
+      {!r.ok ? <StorageUnavailable reason={r.error} /> : !r.data.rows.length ? <p className={hint}>Инцидентов с этим адресом нет.</p> : <>
+        <ul className="divide-y divide-border/70">
+          {r.data.rows.map((i) => <li key={i.incident_id}>
+            <Link prefetch={false} href={`/incidents/${encodeURIComponent(i.incident_id)}`} title={`Правило ${i.rule_id}`}
+              className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5 text-sm hover:bg-[var(--surface-elevated)]">
+              <LevelBadge level={i.level} />
+              {isIncidentStatus(i.status) ? <StatusBadge status={i.status} /> : <span className="text-xs">{i.status}</span>}
+              <span className="min-w-0 flex-1 truncate">{i.rule_title || i.rule_id}</span>
+              <span className={hint}>{i.role === "actor" ? "субъект" : "узел"}</span>
+              <span className="font-mono text-xs text-muted-foreground">{i.incident_id}</span>
+              <span className="text-xs tabular-nums text-muted-foreground">{formatTs(i.created_at, "datetime")}</span>
+            </Link>
+          </li>)}
+        </ul>
+        {r.data.total > IP_INCIDENTS_SHOWN && <p className={hint + " px-4 py-2"}>
+          Показаны последние {IP_INCIDENTS_SHOWN} из {fmtNum(r.data.total)} {plural(r.data.total, ["инцидента", "инцидентов", "инцидентов"])}.
+        </p>}
+      </>}
+    </Panel>
+  );
+}
+
 async function Profile({ ip, admin, range }: { ip: string; admin: boolean; range: string }) {
-  const [p, history] = await Promise.all([safeQuery(() => ipProfile(ip)), safeQuery(() => ipComments(ip))]);
+  const [p, history, persons] = await Promise.all([
+    safeQuery(() => ipProfile(ip)), safeQuery(() => ipComments(ip)),
+    admin ? safeQuery(() => listPersonOptions()) : Promise.resolve(null),
+  ]);
+  const options = persons?.ok ? persons.data.map((x) => ({ person_id: x.person_id, display: x.display })) : [];
   return (
     <div className="grid min-w-0 gap-4 lg:grid-cols-2">
       <Panel label="Карточка IP" actions={
@@ -80,10 +131,14 @@ async function Profile({ ip, admin, range }: { ip: string; admin: boolean; range
           {!p.ok ? <StorageUnavailable reason={p.error} /> : <>
             {p.data ? <div className="flex w-full min-w-0 flex-col items-start gap-2">
               <IpMarker mark={p.data} full />
+              {(p.data.host || p.data.owner) && <dl className="flex w-full flex-col gap-1.5">
+                {p.data.host && <Fact label="Хост"><Copyable wrap value={p.data.host} label="Хост" /></Fact>}
+                {p.data.owner && <Fact label="Ответственный"><Owner id={p.data.owner} /></Fact>}
+              </dl>}
               {p.data.note && <p className="whitespace-pre-wrap text-sm">{p.data.note}</p>}
               <p className={hint}><bdi>{p.data.updated_by}</bdi> · {formatTs(p.data.updated_at)}</p>
             </div> : !admin && <p className={hint}>Пометку может добавить администратор.</p>}
-            {admin && <IpEditor key={p.data?.revision ?? ip} ip={ip} profile={p.data} />}
+            {admin && <IpEditor key={p.data?.revision ?? ip} ip={ip} profile={p.data} persons={options} />}
           </>}
           <p className={hint}>Пометку видит команда. Она не меняет репутацию, владельца или правила защиты.</p>
         </div>
@@ -100,6 +155,7 @@ async function Profile({ ip, admin, range }: { ip: string; admin: boolean; range
           </ol>
         ) : <p className={hint + " mt-3"}>Пока нет комментариев.</p>}
       </Panel>
+      <div className="min-w-0 lg:col-span-2"><Incidents ip={ip} /></div>
     </div>
   );
 }

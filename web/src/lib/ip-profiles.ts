@@ -3,11 +3,11 @@ import type { JournalEvent } from "./shared/journal";
 import type { Session } from "./auth";
 import { ROLE_RANK } from "./shared/incidents";
 import { chCommand, chQuery, safeQuery } from "./clickhouse";
-import { profileIp, type IpComment, type IpEdit, type IpMark, type IpProfile } from "./shared/ip-profile";
+import { profileIp, type IpComment, type IpEdit, type IpIncident, type IpMark, type IpProfile } from "./shared/ip-profile";
 
 export async function ipProfile(ip: string): Promise<IpProfile | null> {
   const rows = await chQuery<IpProfile>(
-    `SELECT ip, display, icon, tags, note, updated_by, toString(updated_at) AS updated_at, toString(revision) AS revision
+    `SELECT ip, display, icon, tags, note, host, owner, updated_by, toString(updated_at) AS updated_at, toString(revision) AS revision
        FROM console_ip_profiles FINAL WHERE ip={ip:String} AND deleted = 0 LIMIT 1`, { ip });
   return rows[0] ?? null;
 }
@@ -33,10 +33,32 @@ export async function recentIpMarks(term = ""): Promise<IpMark[]> {
 }
 
 export async function writeIpProfile(p: IpEdit, user: string) {
-  await chCommand(`INSERT INTO console_ip_profiles (ip, updated_by, display, icon, tags, note, deleted)
-    SELECT {ip:String}, {user:String}, {display:String}, {icon:String}, JSONExtract({tags:String}, 'Array(String)'), {note:String}, {deleted:UInt8}`,
-  { ip: p.ip, user, display: p.display, icon: p.icon, tags: JSON.stringify(p.tags), note: p.note, deleted: Number(p.deleted) },
+  // Все поля карточки — одной строкой: новая ревизия целиком заменяет прежнюю.
+  await chCommand(`INSERT INTO console_ip_profiles (ip, updated_by, display, icon, tags, note, host, owner, deleted)
+    SELECT {ip:String}, {user:String}, {display:String}, {icon:String}, JSONExtract({tags:String}, 'Array(String)'), {note:String},
+      {host:String}, {owner:String}, {deleted:UInt8}`,
+  { ip: p.ip, user, display: p.display, icon: p.icon, tags: JSON.stringify(p.tags), note: p.note, host: p.host, owner: p.owner, deleted: Number(p.deleted) },
   { async_insert: 0 });
+}
+
+// Инциденты адреса вычисляются, а не хранятся: адрес — субъект инцидента
+// (правила HTTP и сканов пишут IP клиента в actor_name) или его узел. Сравнение —
+// через toIPv6OrNull, чтобы ::ffff:192.0.2.1 и 192.0.2.1 считались одним адресом.
+export const IP_INCIDENTS_SHOWN = 10;
+const IP_INCIDENT_MATCH = `(toIPv6OrNull(actor_name) = toIPv6({ip:String}) OR toIPv6OrNull(node) = toIPv6({ip:String}))`;
+
+export async function ipIncidents(ip: string): Promise<{ total: number; rows: IpIncident[] }> {
+  const [rows, count] = await Promise.all([
+    chQuery<Omit<IpIncident, "created_at"> & { created_s: string }>(`SELECT incident_id, level, status, rule_id, rule_title, toString(created_at) AS created_s,
+        if(toIPv6OrNull(actor_name) = toIPv6({ip:String}), 'actor', 'node') AS role
+      FROM incidents_current WHERE ${IP_INCIDENT_MATCH}
+      ORDER BY created_at DESC, incident_id DESC LIMIT {limit:UInt32}`, { ip, limit: IP_INCIDENTS_SHOWN }),
+    chQuery<{ n: number | string }>(`SELECT count() AS n FROM incidents_current WHERE ${IP_INCIDENT_MATCH}`, { ip }),
+  ]);
+  return {
+    total: Number(count[0]?.n ?? 0),
+    rows: rows.map(({ created_s, ...rest }) => ({ ...rest, created_at: created_s })),
+  };
 }
 
 export async function ipComments(ip: string): Promise<IpComment[]> {

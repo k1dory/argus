@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createElement, isValidElement, type ReactNode } from "react";
 import { loadAuth } from "./_next-mock";
-import { html } from "./_render";
+import { html, resolveServer } from "./_render";
 import { incidentMarkdown } from "../src/lib/shared/incident-wiki";
 
 const auth = loadAuth();
@@ -72,13 +72,15 @@ test("комментарий /network остаётся обычным текст
     return new Response("");
   });
   const page = await network.default({ searchParams: Promise.resolve({ ip: "192.0.2.10" }) });
-  const markup = html(await profile(page), "/network");
+  const markup = html(await resolveServer(await profile(page)), "/network");
   const comment = markup.match(/<ol\b[\s\S]*?<\/ol>/)?.[0];
   assert.ok(comment);
   assert.deepEqual(hrefs(comment), links);
   assert.match(comment, /&lt;img src=x onerror=&quot;alert\(1\)&quot;&gt;/);
   assert.doesNotMatch(comment, /<img|<script|href="javascript:/i);
-  assert.equal(db.mock.callCount(), 2, "только карточка и комментарии");
+  // Инциденты адреса — отдельная панель карточки (список и счётчик), к тексту комментария не относятся.
+  const queries = db.mock.calls.map((c) => String(c.arguments[1]?.body)).filter((q) => !q.includes("FROM incidents_current"));
+  assert.equal(queries.length, 2, "только карточка и комментарии");
 });
 
 test("выделение части имени или маски не превращает её в отдельный адрес", () => {

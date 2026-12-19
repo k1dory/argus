@@ -16,7 +16,8 @@ import type { FormState } from "@/lib/actions";
 const initial: FormState = { error: null };
 const iconKeys = Object.keys(IP_ICONS) as IpIconKey[];
 const area = "block w-full resize-y rounded-lg border border-input bg-background px-3 py-2 text-sm focus-visible:outline-ring";
-type EditorProps = { ip: string; profile: IpProfile | null };
+export type OwnerOption = { person_id: string; display: string };
+type EditorProps = { ip: string; profile: IpProfile | null; persons: OwnerOption[] };
 
 function useDraftWarning(dirty: boolean) {
   useEffect(() => {
@@ -27,11 +28,11 @@ function useDraftWarning(dirty: boolean) {
   }, [dirty]);
 }
 
-export function IpEditor({ ip, profile }: EditorProps) {
+export function IpEditor({ ip, profile, persons }: EditorProps) {
   const [editing, setEditing] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const Icon = profile ? Pencil : Plus;
-  if (editing) return <EditForm ip={ip} profile={profile} close={() => {
+  if (editing) return <EditForm ip={ip} profile={profile} persons={persons} close={() => {
     setEditing(false);
     requestAnimationFrame(() => trigger.current?.focus());
   }} />;
@@ -62,8 +63,10 @@ function EditorActions({ ip, existing, close }: { ip: string; existing: boolean;
 }
 
 // Unmount on cancel so a failed submission cannot leave an error or draft on the next edit.
-function EditForm({ ip, profile, close }: EditorProps & { close: () => void }) {
+function EditForm({ ip, profile, persons, close }: EditorProps & { close: () => void }) {
   const [display, setDisplay] = useState(profile?.display ?? "");
+  const [host, setHost] = useState(profile?.host ?? "");
+  const [owner, setOwner] = useState(profile?.owner ?? "");
   const [tags, setTags] = useState(profile?.tags.join(", ") ?? "");
   const originalIcon = displayIpIcon(profile?.icon);
   const [icon, setIcon] = useState(originalIcon);
@@ -79,7 +82,9 @@ function EditForm({ ip, profile, close }: EditorProps & { close: () => void }) {
     return res;
   }, initial);
   useDraftWarning(display !== (profile?.display ?? "") || tags !== (profile?.tags.join(", ") ?? "")
-    || icon !== originalIcon || note !== (profile?.note ?? ""));
+    || icon !== originalIcon || note !== (profile?.note ?? "") || host !== (profile?.host ?? "") || owner !== (profile?.owner ?? ""));
+  const ownerQuery = owner.trim();
+  const ownerPicked = ownerQuery ? persons.find((p) => p.person_id === ownerQuery) : undefined;
 
   return (
     // React resets the form after any resolved action, including a rejected edit.
@@ -93,6 +98,26 @@ function EditForm({ ip, profile, close }: EditorProps & { close: () => void }) {
           <FieldLabel htmlFor="ip-display">Имя адреса</FieldLabel>
           <Input ref={first} id="ip-display" name="display" autoComplete="off" maxLength={100} readOnly={pending}
             value={display} onChange={(e) => setDisplay(e.target.value)} placeholder="Например, офис на Невском" />
+        </Field>
+        <Field className="gap-1">
+          <FieldLabel htmlFor="ip-host">Хост</FieldLabel>
+          <Input id="ip-host" name="host" autoComplete="off" spellCheck={false} autoCapitalize="none" maxLength={253} readOnly={pending}
+            className="font-mono" value={host} onChange={(e) => setHost(e.target.value)} placeholder="srv-01.example.local" />
+        </Field>
+        <Field className="gap-1">
+          <FieldLabel htmlFor="ip-owner">Ответственный</FieldLabel>
+          <Input id="ip-owner" name="owner" list="ip-owner-list" autoComplete="off" spellCheck={false} autoCapitalize="none" maxLength={64}
+            readOnly={pending} className="font-mono" value={owner} onChange={(e) => setOwner(e.target.value)}
+            placeholder="id персоны, например i.petrov" aria-describedby="ip-owner-help" />
+          <datalist id="ip-owner-list">
+            {persons.map((p) => <option key={p.person_id} value={p.person_id}>{p.display && p.display !== p.person_id ? p.display : undefined}</option>)}
+          </datalist>
+          <p id="ip-owner-help" className="text-xs text-muted-foreground">
+            {ownerPicked ? <span className="text-foreground">{ownerPicked.display || ownerPicked.person_id}</span>
+              : ownerQuery && ownerQuery === (profile?.owner ?? "") ? "Персона из паспорта"
+              : ownerQuery ? <span className="text-[var(--status-warn)]">Нет такой персоны — выберите из подсказок</span>
+              : persons.length ? `Персона из паспорта субъектов · ${persons.length} в справочнике` : "Справочник паспорта пуст или недоступен"}
+          </p>
         </Field>
         <FieldSet className="min-w-0">
           <FieldLegend variant="label" id="ip-icon-label">Иконка</FieldLegend>

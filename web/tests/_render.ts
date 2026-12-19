@@ -45,6 +45,16 @@ export function html(node: React.ReactNode, pathname = "/", search = ""): string
   return renderToStaticMarkup(withRouter(node, pathname, search));
 }
 
+/** Раскрывает только async серверные компоненты; клиентские с хуками остаются для html(). */
+export async function resolveServer(node: React.ReactNode): Promise<React.ReactNode> {
+  if (Array.isArray(node)) return Promise.all(node.map(resolveServer));
+  if (!ReactLib.isValidElement<{ children?: React.ReactNode }>(node)) return node;
+  if (typeof node.type === "function" && node.type.constructor.name === "AsyncFunction") {
+    return resolveServer(await (node.type as (props: unknown) => Promise<React.ReactNode>)(node.props));
+  }
+  return "children" in node.props ? ReactLib.cloneElement(node, {}, await resolveServer(node.props.children)) : node;
+}
+
 /** Текст из HTML: теги убраны, сущности раскрыты, пробелы схлопнуты. */
 export function stripTags(markup: string): string {
   return markup

@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { authorize } from "./auth";
 import type { FormState } from "./actions";
 import { audit } from "./argus-queries";
+import { getPerson } from "./actors";
 import { addIpComment, ipProfile, writeIpProfile } from "./ip-profiles";
 import { parseIpComment, parseIpEdit } from "./shared/ip-profile";
 
@@ -53,8 +54,13 @@ export async function saveIpAction(_prev: FormState, form: FormData): Promise<Fo
     try {
       const current = await ipProfile(edit.ip);
       if ((current?.revision ?? "") !== edit.revision) return { error: "Карточка изменилась. Обновите страницу и проверьте правки." };
+      // Новый ответственный должен быть персоной паспорта. Прежний сохраняется,
+      // даже если его уже удалили из справочника: правка имени не сбрасывает владельца.
+      if (edit.owner && edit.owner !== current?.owner && !(await getPerson(edit.owner))) {
+        return { error: "Ответственного нет в паспорте субъектов. Выберите персону из списка." };
+      }
     } catch {
-      return { error: "Не удалось проверить версию карточки" };
+      return { error: "Не удалось проверить версию карточки или ответственного" };
     }
     return record(a.session.user, edit.deleted ? "ip.profile.delete" : "ip.profile.save", edit.ip, () => writeIpProfile(edit, a.session.user));
   });

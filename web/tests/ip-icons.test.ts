@@ -9,7 +9,7 @@ import { html, stripTags } from "./_render";
 
 const ip = "192.0.2.42";
 const profile: IpProfile = {
-  ip, display: "Дежурная смена", icon: "vpn", tags: [], note: "", revision: "",
+  ip, display: "Дежурная смена", icon: "vpn", tags: [], note: "", host: "", owner: "", revision: "",
   updated_at: "2026-12-01 07:25:00", updated_by: "admin",
 };
 
@@ -18,7 +18,7 @@ function editor(t: TestContext, icon: IpIconKey) {
   const react = require("react") as typeof import("react"); // eslint-disable-line @typescript-eslint/no-require-imports
   const useState = react.useState;
   t.mock.method(react, "useState", (initial: unknown) => useState(initial === false ? true : initial));
-  return html(h(IpEditor, { ip, profile: { ...profile, icon } }));
+  return html(h(IpEditor, { ip, profile: { ...profile, icon }, persons: [] }));
 }
 
 test("в редакторе и карточке IP один и тот же рисунок и подпись для каждого типа", (t) => {

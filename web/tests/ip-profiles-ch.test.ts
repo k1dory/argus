@@ -44,7 +44,7 @@ test("IP profiles: latest row, notes, discussion and soft deletion are independe
   await applyAllMigrations();
   const profiles = await import("../src/lib/ip-profiles");
   const ip = "2001:db8::" + Array.from({ length: 4 }, () => randomBytes(2).readUInt16BE().toString(16)).join(":");
-  const mark = { ip, display: "Офис № 2", note: "Внутренний\nТест ' & ?", tags: ["отдел", "партнёр"], icon: "office" as const, revision: "", deleted: false };
+  const mark = { ip, display: "Офис № 2", note: "Внутренний\nТест ' & ?", tags: ["отдел", "партнёр"], icon: "office" as const, host: "", owner: "", revision: "", deleted: false };
   await profiles.writeIpProfile(mark, "admin");
   const saved = await profiles.ipProfile(ip);
   assert.equal(saved?.note, mark.note);
@@ -70,6 +70,43 @@ test("IP profiles: latest row, notes, discussion and soft deletion are independe
   assert.deepEqual(await profiles.ipMarks([ip]), []);
   assert.deepEqual(await profiles.recentIpMarks(ip), []);
   assert.equal((await profiles.ipComments(ip)).length, 2);
+});
+
+test("IP card: host and owner live in the profile revision, incidents are computed from actor and node", { skip }, async () => {
+  await applyAllMigrations();
+  const profiles = await import("../src/lib/ip-profiles");
+  const octet = () => 1 + randomBytes(1)[0] % 250;
+  const ip = `198.51.${octet()}.${octet()}`;
+  const base = { ip, display: "Шлюз", note: "", tags: [], icon: "server" as const, revision: "", deleted: false };
+  await profiles.writeIpProfile({ ...base, host: "gw-01.example.local", owner: "i.petrov" }, "admin");
+  const first = await profiles.ipProfile(ip);
+  assert.deepEqual([first?.host, first?.owner], ["gw-01.example.local", "i.petrov"]);
+  await profiles.writeIpProfile({ ...base, display: "Шлюз 2", host: "", owner: "" }, "admin");
+  const second = await profiles.ipProfile(ip);
+  assert.deepEqual([second?.display, second?.host, second?.owner], ["Шлюз 2", "", ""], "fields are cleared by the newer revision");
+  assert.notEqual(second?.revision, first?.revision);
+  assert.deepEqual(Object.keys((await profiles.ipMarks([ip]))[0]).sort(), ["display", "icon", "ip", "tags"], "markers never carry host or owner");
+
+  const tag = randomBytes(4).toString("hex");
+  const rows: [string, string, string, string][] = [
+    [`INC-9${tag}1`, ip, "srv", "2026-12-01 10:00:00"],
+    [`INC-9${tag}2`, "::ffff:" + ip, "srv", "2026-12-02 10:00:00"],
+    [`INC-9${tag}3`, "alice", ip, "2026-12-03 10:00:00"],
+    [`INC-9${tag}4`, ip + "0", "srv", "2026-12-04 10:00:00"],
+    [`INC-9${tag}5`, "-", "", "2026-12-05 10:00:00"],
+  ];
+  for (const [id, actor, node, created] of rows) {
+    await ch().chCommand(`INSERT INTO incidents (incident_id, updated_at, created_at, rule_id, rule_title, level, status, actor_name, node)
+      SELECT {id:String}, now(), toDateTime({created:String}, 'UTC'), 'r', 'Правило', 'high', 'new', {actor:String}, {node:String}`,
+    { id, actor, node, created });
+  }
+  const found = await profiles.ipIncidents(ip);
+  assert.equal(found.total, 3);
+  assert.deepEqual(found.rows.map((r) => [r.incident_id, r.role]), [
+    [`INC-9${tag}3`, "node"], [`INC-9${tag}2`, "actor"], [`INC-9${tag}1`, "actor"],
+  ]);
+  assert.equal(found.rows[0].created_at, "2026-12-03 10:00:00");
+  assert.deepEqual(await profiles.ipIncidents("2001:db8::" + tag.slice(0, 4)), { total: 0, rows: [] });
 });
 
 test("Network: service isolation, most recent facts, variants of IP, unlisted, stale, proxy country and WAF", { skip }, async () => {
