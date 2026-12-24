@@ -1,15 +1,22 @@
 #!/usr/bin/env python3
 """report.json → incident.html (отчёт об атаке) и postmortem.md.
 
-    python3 render.py report.json [каталог]
+    python3 render.py [--after-decision] report.json [каталог]
+
+Пока инцидент в слепом разборе (verdict_hidden), отчёт не собирается: рядом остаётся STATUS.txt.
+Человек ответил — запустите с --after-decision. Коды выхода: 0 — готово, 1 — report.json
+отклонён, 2 — неверный вызов, 3 — ждём ответа человека.
 
 Только стандартная библиотека. Значения из журналов пишет в том числе атакующий,
 поэтому любая строка экранируется здесь, а не там, где отчёт составляли.
 """
 import html
 import json
+import os
 import re
+import shlex
 import sys
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -54,8 +61,22 @@ L = {
 CONTROL = re.compile("[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff\ud800-\udfff]")
 
 
+DOCS = ("incident.html", "postmortem.md")
+MAX_REPORT = 4 * 1024 * 1024
+
+
 class Bad(Exception):
     pass
+
+
+def parse_time(v):
+    """ISO 8601 с зоной. До Python 3.11 fromisoformat не знает Z и доли секунды не из 3 или 6 цифр."""
+    v = re.sub(r"[Zz]$", "+00:00", v)
+    v = re.sub(r"\.([0-9]+)", lambda x: "." + x[1][:6].ljust(6, "0"), v, count=1)
+    t = datetime.fromisoformat(v)
+    if t.tzinfo is None:
+        raise ValueError("no zone")
+    return t.astimezone(timezone.utc)
 
 
 # ---------------------------------------------------------------- проверка
@@ -103,10 +124,7 @@ class Check:
 
     def time(self, path, v):
         try:
-            t = datetime.fromisoformat(re.sub(r"[Zz]$", "+00:00", v))  # Z — для Python до 3.11
-            if t.tzinfo is None:
-                raise ValueError
-            return t.astimezone(timezone.utc)
+            return parse_time(v)
         except (TypeError, ValueError, OverflowError):
             self.bad(path, "expected ISO 8601 time with a zone, e.g. 2026-12-24T09:13:57Z")
             return datetime(1970, 1, 1, tzinfo=timezone.utc)
@@ -121,7 +139,7 @@ def clean(s):
 def load(raw):
     c = Check()
     d = c.obj("report", raw,
-              ("lang", "incidents", "title", "severity", "agent", "verdict", "summary", "entities", "steps",
+              ("lang", "incidents", "title", "severity", "agent", "verdict_hidden", "verdict", "summary", "entities", "steps",
                "checks", "missing", "root_cause", "actions"),
               ("impact", "detected_at", "detection"))
     g = d.get
@@ -129,9 +147,13 @@ def load(raw):
          "title": c.text("title", g("title"), 200), "agent": c.text("agent", g("agent"), 64),
          "severity": c.enum("severity", g("severity"), SEVERITY),
          "summary": c.text("summary", g("summary")), "impact": c.text("impact", g("impact", ""), empty=True)}
+    # Обязательное: забытая пометка слепого разбора не должна открыть вывод.
+    r["hidden"] = g("verdict_hidden")
+    if not isinstance(r["hidden"], bool):
+        c.bad("verdict_hidden", "true or false, as in the incident card (false if the card has no such field)")
     r["incidents"] = [c.text(f"incidents[{i}]", x, 32) for i, x in enumerate(c.list("incidents", g("incidents"), 20))]
     for x in r["incidents"]:
-        if not re.fullmatch(r"INC-\d+", x):
+        if not re.fullmatch(r"INC-[0-9]+", x):
             c.bad("incidents", "expected numbers like INC-12")
     if not r["incidents"]:
         c.bad("incidents", "at least one number is required")
@@ -443,21 +465,93 @@ def to_md(r):
     return "\n".join(o) + "\n"
 
 
+# ---------------------------------------------------------------- файлы
+
+def write(path, body):
+    """Целиком или никак: оборванная запись не выглядит готовым отчётом."""
+    fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=path.parent)  # права 0600
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(body)
+        os.replace(tmp, path)
+    except BaseException:
+        os.unlink(tmp)
+        raise
+
+
+def set_status(out, text):
+    write(out / "STATUS.txt", (text + "\n").encode("utf-8"))
+
+
+def retire(out, names=DOCS):
+    """Прежний отчёт — в previous/: после неудачного разбора он не должен выглядеть свежим."""
+    old = [n for n in names if os.path.lexists(out / n)]
+    if not old:
+        return
+    prev = out / "previous"
+    prev.mkdir(mode=0o700, exist_ok=True)
+    for n in names:
+        if n in old:
+            os.replace(out / n, prev / n)
+        elif os.path.lexists(prev / n):
+            os.unlink(prev / n)  # в previous/ лежит один прогон, а не смесь двух
+
+
+def discard(out):
+    """Убрать то, что успел записать неудачный запуск."""
+    for n in DOCS:
+        (out / n).unlink(missing_ok=True)
+
+
+def parse(raw):
+    if len(raw) > MAX_REPORT:
+        raise Bad(f"report: at most {MAX_REPORT} bytes")
+    try:
+        return load(json.loads(raw.decode("utf-8")))
+    except RecursionError:
+        raise Bad("report: nested too deeply") from None
+
+
+def later(src, out):
+    """Команда, которой человек соберёт отчёт после своего ответа."""
+    return " ".join(shlex.quote(str(x)) for x in ("python3", Path(__file__).resolve(), "--after-decision", Path(src).resolve(), out.resolve()))
+
+
 def main(argv):
-    if len(argv) not in (2, 3):
+    args = argv[1:]
+    decided = "--after-decision" in args
+    if decided:
+        args.remove("--after-decision")
+    if len(args) not in (1, 2) or args[0].startswith("-"):
         print(__doc__, file=sys.stderr)
         return 2
-    src = Path(argv[1])
-    out = Path(argv[2]) if len(argv) == 3 else src.parent
+    src = Path(args[0])
+    out = Path(args[1]) if len(args) == 2 else src.parent
     try:
-        r = load(json.loads(src.read_text(encoding="utf-8")))
+        with open(src, "rb") as f:
+            raw = f.read(MAX_REPORT + 1)
+        out.mkdir(parents=True, exist_ok=True)
+        retire(out)
+    except OSError as err:
+        print(f"report not built: {err}", file=sys.stderr)
+        return 1
+    try:
+        r = parse(raw)
+        if r["hidden"] and not decided:
+            set_status(out, "Waiting for the human decision: the incident is in blind review.\n"
+                            f"{src.name} holds the agent's answer, do not open it before the incident is closed.\n"
+                            f"Then build the report:\n\n    {later(src, out)}")
+            print(f"waiting for the human decision, see {out / 'STATUS.txt'}")
+            return 3
+        docs = (to_html(r).encode("utf-8"), to_md(r).encode("utf-8"))
+        for name, body in zip(DOCS, docs):
+            write(out / name, body)
+        (out / "STATUS.txt").unlink(missing_ok=True)
     except (OSError, ValueError, Bad) as err:
+        discard(out)
         print(f"report.json rejected:\n{err}", file=sys.stderr)
         return 1
-    out.mkdir(parents=True, exist_ok=True)
-    docs = [(name, body.encode("utf-8")) for name, body in (("incident.html", to_html(r)), ("postmortem.md", to_md(r)))]
-    for name, body in docs:
-        (out / name).write_bytes(body)
+    for name in DOCS:
         print(out / name)
     return 0
 

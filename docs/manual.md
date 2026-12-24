@@ -928,14 +928,36 @@ analyst:
 
 ### Проверка инструкции на прошлых инцидентах
 
-Прежде чем доверять инструкции, прогоните её на инцидентах, которые уже закрыли люди:
+Прежде чем доверять инструкции, прогоните её на инцидентах, которые уже закрыли люди.
+
+В каталоге ARGUS создайте настройку сервера MCP; токенов в файле нет, они берутся из окружения:
 
 ```sh
-claude mcp add argus-trial -e ARGUS_URL=https://localhost:8443 -e ARGUS_INSECURE_TLS=1 \
-  -e ARGUS_API_TOKEN=... -e ARGUS_AGENT_TOKEN=... -e ARGUS_MCP_TRIAL=1 -- ./bin/argus-mcp
-claude -p "Возьми trial_queue для правила a41c-auth-031 и разбери каждый инцидент по инструкции" \
-  --allowedTools "mcp__argus-trial"
+mkdir -p ~/argus-trial/empty
+cat > ~/argus-trial/mcp.json <<EOF
+{"mcpServers": {"argus-trial": {"command": "$PWD/bin/argus-mcp", "env": {
+  "ARGUS_URL": "https://localhost:8443", "ARGUS_INSECURE_TLS": "1", "ARGUS_MCP_TRIAL": "1",
+  "ARGUS_API_TOKEN": "\${ARGUS_API_TOKEN}", "ARGUS_AGENT_TOKEN": "\${ARGUS_AGENT_TOKEN}"}}}}
+EOF
 ```
+
+Введите по очереди `ARGUS_API_TOKEN` и `ARGUS_AGENT_TOKEN`:
+
+```sh
+read -rs ARGUS_API_TOKEN && read -rs ARGUS_AGENT_TOKEN && export ARGUS_API_TOKEN ARGUS_AGENT_TOKEN
+```
+
+Запустите прогон из пустого каталога (Claude Code 2.1.248 или новее):
+
+```sh
+cd ~/argus-trial/empty && claude -p "Возьми trial_queue для правила a41c-auth-031 и разбери каждый инцидент по инструкции" \
+  --restricted --strict-mcp-config --mcp-config ~/argus-trial/mcp.json --no-session-persistence \
+  --permission-mode dontAsk --tools "" --allowedTools "mcp__argus-trial"
+```
+
+`--tools ""` убирает все встроенные инструменты, `--strict-mcp-config` — остальные серверы MCP,
+`--restricted` — ваши настройки. Один `--allowedTools` этого не делает: агент смог бы прочитать `.env`
+и увидеть ответы людей.
 
 С `ARGUS_MCP_TRIAL=1` сервер MCP убирает из ответов статус, владельца, заметку, историю,
 комментарии, анализ модели и похожие инциденты. Это честно, только если у агента нет другого
@@ -961,6 +983,13 @@ claude "Разбери INC-12: отчёт по атаке и постморте�
 Факты агент пишет в `report.json`, оба документа собирает `render.py` (только `python3`, без
 зависимостей): строки из журналов экранируются, шаг без записи журнала нельзя пометить
 подтверждённым. HTML — один файл, ничего не загружает из сети. Это черновик: проверяет его человек.
+Прежний отчёт при новом запуске переносится в `previous/`.
+
+Если в карточке `verdict_hidden: true` (слепой разбор), отчёт не собирается, пока не ответил человек:
+рядом с `report.json` появляется `STATUS.txt`. Инцидент закрыт — соберите отчёт командой оттуда:
+`python3 ~/.claude/skills/argus-incident/render.py --after-decision argus-reports/INC-12/report.json`.
+Пометку переносит в `report.json` агент, а сам `report.json` уже содержит вывод: до закрытия инцидента
+не открывайте его и не давайте каталог отчётов тому, кто разбирает инцидент.
 
 ### Страница «MCP» и приёмник вебхука
 
@@ -969,23 +998,52 @@ claude "Разбери INC-12: отчёт по атаке и постморте�
 
 Готовый приёмник — `webhook.py` в каталоге скилла: проверяет `X-Argus-Signature`, отбрасывает
 повторы по `delivery_id` и запускает команду, подставив вместо `{id}` номер инцидента. Остальное из
-тела в команду не попадает. Инциденты идут по одному; очередь — в памяти, при перезапуске теряется.
+тела в команду не попадает. Инциденты идут по одному.
+
+Задание сохраняется в `argus-spool/` до ответа 202, поэтому долгий разбор не зависит от повторов движка
+(8 попыток, около 4 минут), а перезапуск ничего не теряет: прерванный разбор начинается заново, всего до 3 раз.
+Больше 100 заданий в очереди — ответ 503, движок повторит. Второй приёмник на том же каталоге не запустится.
+Запрос с `sent_at` дальше 24 часов от часов приёмника отклоняется. По SIGTERM, SIGINT и SIGHUP приёмник
+останавливает агента вместе со всеми его процессами.
 
 ```sh
-mkdir -p ~/argus-agent && cd ~/argus-agent
-export ARGUS_WEBHOOK_SECRET=...      # тот же, что в .env ARGUS
-python3 ~/.claude/skills/argus-incident/webhook.py --listen 0.0.0.0:8787 --cert /etc/argus-agent/agent.crt \
-  --key /etc/argus-agent/agent.key -- \
-  claude -p "Разбери {id} скиллом argus-incident и запиши вывод" \
-  --permission-mode dontAsk --tools "Skill,Read,Write,Edit" \
-  --allowedTools "mcp__argus,Skill,Edit(/argus-reports/**)"
+mkdir -p ~/argus-agent
+cat > ~/argus-agent/mcp.json <<'EOF'
+{"mcpServers": {"argus": {"type": "http", "url": "https://argus.example.org:8445/",
+  "headers": {"Authorization": "Bearer ${ARGUS_MCP_TOKEN}"}}}}
+EOF
 ```
 
-Агент без присмотра читает журнал, куда пишет и атакующий, поэтому права в команде узкие: запись
-только в `argus-reports/`, чтение только в каталоге запуска, командной строки нет. Ключ TLS и другие
-секреты держите вне этого каталога: агент может их прочитать. Отчёт из `report.json` агента собирает сам приёмник.
-Не добавляйте `Bash(python3:*)`: это выполнение любого кода. Запускайте приёмник отдельным пользователем без своих ключей и файлов, порт
-откройте только серверу ARGUS. Неудачный запуск агента не повторяется, он виден в выводе приёмника.
+Введите по очереди токен MCP и секрет вебхука — тот же, что в `.env` ARGUS:
+
+```sh
+read -rs ARGUS_MCP_TOKEN && read -rs ARGUS_WEBHOOK_SECRET && export ARGUS_MCP_TOKEN ARGUS_WEBHOOK_SECRET
+```
+
+```sh
+python3 ~/.claude/skills/argus-incident/webhook.py --dir ~/argus-agent --listen 0.0.0.0:8787 \
+  --cert /etc/argus-agent/agent.crt --key /etc/argus-agent/agent.key -- \
+  claude -p "Разбери {id} скиллом argus-incident и запиши вывод" \
+  --restricted --strict-mcp-config --mcp-config ~/argus-agent/mcp.json \
+  --plugin-dir ~/.claude/skills/argus-incident --no-session-persistence \
+  --permission-mode dontAsk --tools "Skill,Write" \
+  --allowedTools "mcp__argus" "Skill(argus-incident:argus-incident)" "Edit(/report.json)"
+```
+
+Агент без присмотра читает журнал, куда пишет и атакующий, поэтому права в команде узкие: инструменты
+ARGUS и запись одного файла `report.json` в пустом каталоге, который приёмник создаёт на каждый запуск.
+Командной строки и чтения файлов у агента нет; `--restricted` и `--strict-mcp-config` не пускают ваши
+настройки и другие серверы MCP, поэтому скилл подключён явно, через `--plugin-dir`. Нужен Claude Code
+2.1.248 или новее. Не добавляйте `Bash(python3:*)`: это выполнение любого кода.
+
+`report.json` приёмник забирает и сам собирает отчёт в `argus-reports/INC-12/`, куда агент не пишет. Чем кончился
+разбор, если отчёта нет, сказано там же в `STATUS.txt`; прежний отчёт лежит в `previous/`. Вывод
+агента на экран не показывается, потому что повторяет вердикт; для настройки есть `--show-agent-output`. Свой
+агент вместо Claude Code должен оставить `report.json` в текущем каталоге.
+
+Запускайте приёмник отдельным пользователем без своих ключей и файлов, порт откройте только серверу ARGUS. Агент,
+который сам завершился с ошибкой, не запускается повторно: это видно в выводе приёмника. После `kill -9`
+приёмника агент может остаться работать: под systemd его остановит сам systemd.
 
 Приёмник на одной машине с ARGUS может работать по http: `ARGUS_WEBHOOK_ALLOW_HTTP=true` и адрес
 машины, видимый из контейнера (`http://host.docker.internal:8787/` в Docker Desktop, адрес шлюза

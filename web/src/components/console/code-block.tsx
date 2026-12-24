@@ -25,6 +25,8 @@ export function CodeBlock({ code, label }: { code: string; label: string }) {
       <Button type="button" variant="ghost" size="icon-sm" onClick={copy} aria-label={tr("Скопировать: {0}", label)}>
         {copied ? <Check strokeWidth={1.5} /> : <Copy strokeWidth={1.5} />}
       </Button>
+      {/* Смену значка чтение с экрана не замечает: о копировании говорит живая область. */}
+      <span role="status" className="sr-only">{copied ? tr("Скопировано: {0}", label) : ""}</span>
     </div>
   );
 }

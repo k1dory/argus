@@ -34,7 +34,8 @@ trial run: submit verdicts only, do not write reports.
 
 ## 2. Write report.json
 
-Put it in a new directory, `argus-reports/INC-12/`, unless the user names another place.
+Put it in a new directory, `argus-reports/INC-12/`, unless the user names another place. If you have
+no shell, the webhook receiver started you: write exactly `report.json` in the current directory.
 
 ```json
 {
@@ -43,6 +44,7 @@ Put it in a new directory, `argus-reports/INC-12/`, unless the user names anothe
   "title": "Stolen VPN session led to a memory dump on WKS-2214",
   "severity": "critical",
   "agent": "claude-code",
+  "verdict_hidden": false,
   "verdict": {"decision": "true_positive", "confidence": "high"},
   "detected_at": "2026-12-24T09:27:05Z",
   "summary": "Two or three sentences for someone who will read nothing else.",
@@ -71,6 +73,9 @@ Put it in a new directory, `argus-reports/INC-12/`, unless the user names anothe
 
 - `severity`: critical, high, medium, low. `decision`: true_positive, benign_true_positive,
   false_positive, undetermined. `confidence`: high, medium, low.
+- `verdict_hidden`: copy it from the incident card (`get_incident`); `false` if the card has no such
+  field. With several incidents, `true` if any card has it. `true` means a blind review: the report is
+  not built until a person decides.
 - `role`: attacker, pivot, account, target, other. Up to 12 entities, listed in the order the
   attack reached them: they become the columns of the diagram.
 - `kind`: contain, fix, prevent, detect. Optional in an action: `owner`, `due`, `done`.
@@ -100,23 +105,25 @@ Rules for the content:
 
 ## 3. Render and check
 
-If you have no shell, the receiver of the webhook started you: write `report.json` to
-`argus-reports/<the incident you were given>/`, check it against section 2 and stop there. The
-receiver renders it.
+If you have no shell, check `report.json` against section 2 and stop there: the receiver renders it.
+Otherwise run
 
 ```sh
 python3 <this skill's directory>/render.py argus-reports/INC-12/report.json
 ```
 
-It writes `incident.html` and `postmortem.md` beside the JSON. If it rejects the file, it lists
-every problem: fix the JSON, never the output. Before you answer, compare each step's time, host and
+It writes `incident.html` and `postmortem.md` beside the JSON; earlier ones move to `previous/`. If it
+rejects the file, it lists every problem: fix the JSON, never the output. Before you answer, compare each step's time, host and
 numbers with the tool answers once more.
 
-Tell the user the conclusion, what is not proven, and where the files are. Mention that:
+If it says that it is waiting for the human decision, the incident is in blind review. Tell the user
+only that, and that `STATUS.txt` holds the command to run after the incident is closed. Do not state
+your conclusion, and do not run that command yourself.
+
+Otherwise tell the user the conclusion, what is not proven, and where the files are. Mention that:
 
 - the report holds real names and addresses, so it stays inside the organisation; with the `triage`
   profile of argus-mcp it holds pseudonyms (`subj-…`, `host-…`) instead;
-- it is a draft until a person has reviewed it. If the card has `verdict_hidden: true`, the incident is in
-  blind review: the person assigned to it should give their answer before reading the report.
+- it is a draft until a person has reviewed it.
 
 Do not upload, send or commit the files unless the user asks.
