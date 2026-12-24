@@ -2662,7 +2662,6 @@
  "Как это работает": "How it works",
  "Вебхук необязателен: без него агента запускаете вы сами, например вопросом «что случилось в INC-12».": "The webhook is optional: without it you start the agent yourself, for example by asking \"what happened in INC-12\".",
  "1. Подключить MCP": "1. Connect MCP",
- "На сервере ARGUS запустите MCP-сервер и возьмите токен для клиентов:": "On the ARGUS server, start the MCP server and get the client token:",
  "Запуск MCP-сервера": "Start the MCP server",
  "На машине агента введите токен и добавьте сервер в Claude Code:": "On the agent's machine, enter the token and add the server to Claude Code:",
  "Подключение Claude Code": "Connect Claude Code",
@@ -2675,7 +2674,6 @@
  "и запускайте Claude Code с": "and run Claude Code with",
  "Модель в облаке: задайте отдельный": "Cloud model: set a separate",
  "и дайте агенту его. Имена и логины уйдут в модель псевдонимами.": "and give that one to the agent. Names and logins then reach the model as pseudonyms.",
- "Токен MCP открывает весь журнал на чтение, а если включён вывод агента, то и запись вывода. Храните его как пароль.": "The MCP token can read the whole event log and, if agent verdicts are on, write verdicts. Keep it like a password.",
  "Инструмент": "Tool",
  "Что даёт агенту": "What it gives the agent",
  "2. Поставить скилл": "2. Install the skill",
@@ -2695,9 +2693,12 @@
  "Применить настройку": "Apply the settings",
  "Зачем": "What it is for",
  "Адрес — только https с сертификатом от публичного центра. Приёмник на той же машине можно оставить на http:": "The address must be https with a publicly trusted certificate. A receiver on the same machine may stay on http:",
- "Приёмник не ответил — ARGUS повторит до восьми раз с растущей паузой.": "If the receiver does not answer, ARGUS tries up to eight times with a growing pause.",
- "В теле есть логины и имена узлов, их пишет в том числе атакующий. Готовый приёмник передаёт агенту только номер инцидента; в своём делайте так же.": "The body holds logins and host names, which an attacker can write too. The ready receiver passes the agent only the incident number; do the same in your own.",
  "Насколько агенту можно верить, видно на странице": "How far the agent can be trusted is shown on",
  "Подробнее —": "More in",
- "в руководстве": "the manual"
+ "в руководстве": "the manual",
+ "На сервере, в каталоге ARGUS, запустите MCP-сервер и возьмите токен для клиентов:": "On the server, in the ARGUS directory, start the MCP server and get the client token:",
+ "Токен MCP открывает весь журнал на чтение, а если включён вывод агента, то и запись вывода. Claude Code хранит его в своих настройках открытым текстом.": "The MCP token can read the whole event log and, if agent verdicts are on, write verdicts. Claude Code keeps it in its settings in plain text.",
+ "Приёмник не ответил — ARGUS сделает до восьми попыток с растущей паузой.": "If the receiver does not answer, ARGUS tries up to eight times with a growing pause.",
+ "Агент читает журнал, а туда пишет и атакующий. Поэтому в команде узкие права: чтение ARGUS, файлы только в argus-reports и один скрипт. Не расширяйте их и запускайте приёмник отдельным пользователем, а порт откройте только серверу ARGUS.": "The agent reads the event log, and an attacker can write there too. That is why the command has narrow permissions: reading ARGUS, files only in argus-reports, and one script. Do not widen them, run the receiver as a separate user, and open its port only to the ARGUS server.",
+ ", но адрес 127.0.0.1 из контейнера не виден: какой указать, написано в руководстве.": ", but 127.0.0.1 is not reachable from the container: the manual says which address to use."
 }

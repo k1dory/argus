@@ -59,6 +59,9 @@ class Render(unittest.TestCase):
         self.assertEqual(want.attrs, got.attrs)
         self.assertNotIn("<script", md)
         self.assertNotIn("http://", md)
+        self.assertEqual(render.m("_http://a ftp://b @org"), r"\_http\[:\]//a ftp\[:\]//b @<!-- -->org")
+        self.assertEqual([render.m(x) for x in ("1. a", "2) a", "- a", "10.0.0.1")], [r"1\. a", r"2\) a", r"\- a", r"10\.0.0.1"])
+        self.assertNotIn("\ud800", render.clean("\ud800"))
         self.assertNotIn("\u202e", page + md)
         self.assertNotRegex(md, r"(?<!\\)\]\(")
         rows = [x for x in md.splitlines() if x.startswith("| 2026")]

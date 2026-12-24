@@ -51,7 +51,7 @@ L = {
     "nosteps": ("Шагов атаки не установлено.", "No attack steps established."),
 }
 
-CONTROL = re.compile("[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]")
+CONTROL = re.compile("[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff\ud800-\udfff]")
 
 
 class Bad(Exception):
@@ -393,12 +393,13 @@ def to_html(r):
 # ---------------------------------------------------------------- Markdown
 
 def m(s):
-    """Текст журнала не становится разметкой, а адрес из него — живой ссылкой."""
-    s = re.sub(r"(?i)\bhttp(s?)://", r"hxxp\1://", s)
-    s = re.sub(r"(?i)\bwww\.", "www[.]", s)
+    """Текст журнала не становится разметкой, адрес из него — живой ссылкой, а @имя — уведомлением."""
+    s = s.replace("://", "[:]//")
+    s = re.sub(r"(?i)www\.", "www[.]", s)
     s = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
     s = re.sub(r"([\\`*_\[\]|~#!])", r"\\\1", s)
-    return re.sub(r"^([-+]|\d+(?=[.)]))", r"\\\1" if s[:1] in "-+" else r"\1", s)
+    s = s.replace("@", "@<!-- -->")
+    return re.sub(r"^(\d*)([-+.)])", r"\1\\\2", s)
 
 
 def to_md(r):
@@ -454,8 +455,9 @@ def main(argv):
         print(f"report.json rejected:\n{err}", file=sys.stderr)
         return 1
     out.mkdir(parents=True, exist_ok=True)
-    for name, body in (("incident.html", to_html(r)), ("postmortem.md", to_md(r))):
-        (out / name).write_text(body, encoding="utf-8")
+    docs = [(name, body.encode("utf-8")) for name, body in (("incident.html", to_html(r)), ("postmortem.md", to_md(r)))]
+    for name, body in docs:
+        (out / name).write_bytes(body)
         print(out / name)
     return 0
 

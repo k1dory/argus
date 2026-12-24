@@ -968,11 +968,18 @@ claude "Разбери INC-12: отчёт по атаке и постморте�
 тела в команду не попадает. Инциденты идут по одному; очередь — в памяти, при перезапуске теряется.
 
 ```sh
+mkdir -p ~/argus-agent && cd ~/argus-agent
 export ARGUS_WEBHOOK_SECRET=...      # тот же, что в .env ARGUS
-python3 webhook.py --listen 0.0.0.0:8787 --cert agent.crt --key agent.key -- \
+python3 ~/.claude/skills/argus-incident/webhook.py --listen 0.0.0.0:8787 --cert agent.crt --key agent.key -- \
   claude -p "Разбери {id} скиллом argus-incident и запиши вывод" \
-  --allowedTools "mcp__argus,Skill,Read,Write,Bash(python3:*)"
+  --permission-mode dontAsk --tools "Skill,Read,Write,Edit,Bash" \
+  --allowedTools "mcp__argus,Skill,Edit(/argus-reports/**),Bash(python3 $HOME/.claude/skills/argus-incident/render.py *)"
 ```
+
+Агент без присмотра читает журнал, куда пишет и атакующий, поэтому права в команде узкие: файлы только
+в `argus-reports/`, из программ — только `render.py`. `Bash(python3:*)` вместо этого дал бы
+выполнение любого кода. Запускайте приёмник отдельным пользователем без своих ключей и файлов, порт
+откройте только серверу ARGUS. Неудачный запуск агента не повторяется, он виден в выводе приёмника.
 
 Приёмник на одной машине с ARGUS может работать по http: `ARGUS_WEBHOOK_ALLOW_HTTP=true` и адрес
 машины, видимый из контейнера (`http://host.docker.internal:8787/` в Docker Desktop, адрес шлюза
@@ -1065,7 +1072,7 @@ MCP-сервер `mcp/` отдаёт агентам (Claude Code, Cursor) инс
 ```sh
 make mcp                                   # → bin/argus-mcp
 ARGUS_URL=https://localhost:8443 ARGUS_INSECURE_TLS=1 ARGUS_API_TOKEN=... bin/argus-mcp   # stdio
-docker compose --profile mcp up -d mcp     # Streamable HTTP на 127.0.0.1:18095
+APP_VERSION=$(cat VERSION) docker compose --profile mcp up -d mcp     # Streamable HTTP на 127.0.0.1:18095
 ```
 
 По HTTP сервер требует `Authorization: Bearer <ARGUS_MCP_HTTP_TOKEN>` — отдельный токен

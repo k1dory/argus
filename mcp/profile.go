@@ -158,6 +158,7 @@ var (
 		"actions":           redact.Shape{"ts": redact.Leaf, "user": redact.Leaf, "action": redact.Leaf, "target": redact.Leaf, "detail": redact.Leaf},
 		"comments":          redact.Shape{"created_at": redact.Leaf, "author": redact.Leaf, "body": redact.Leaf},
 		"history_truncated": redact.Leaf, "comments_truncated": redact.Leaf,
+		"verdict_hidden": redact.Leaf, // слепой разбор: агент предупреждает, что отчёт раскроет вывод
 	}
 )
 

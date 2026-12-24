@@ -5,9 +5,15 @@ import hmac
 import http.client
 import io
 import json
+import os
+import socket
+import sys
+import tempfile
 import threading
-import types
+import time
 import unittest
+from pathlib import Path
+from unittest import mock
 
 import webhook
 
@@ -16,18 +22,24 @@ SECRET = "s" * 32
 
 class Hook(unittest.TestCase):
     def setUp(self):
-        self.calls = []
-
-        def run(cmd, **kw):
-            self.calls.append((cmd, kw))
-            return types.SimpleNamespace(returncode=0)
         out = contextlib.redirect_stdout(io.StringIO())
-        out.__enter__()
+        self.out = out.__enter__()
         self.addCleanup(out.__exit__, None, None, None)
-        self.srv = webhook.Receiver(("127.0.0.1", 0), SECRET, ["agent", "look at {id}"], run=run)
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.log = Path(self.dir.name) / "calls"
+        self.log.touch()
+        self.start("import sys; open(sys.argv[1], 'a').write(sys.argv[2] + '\\n')")
+
+    def start(self, code, timeout=30):
+        self.srv = webhook.Receiver(("127.0.0.1", 0), SECRET, [sys.executable, "-c", code, str(self.log), "look at {id}"], timeout)
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
         self.addCleanup(self.srv.server_close)
         self.addCleanup(self.srv.shutdown)
+
+    def calls(self):
+        self.srv.jobs.join()
+        return self.log.read_text().splitlines()
 
     def post(self, body, sign=True, secret=SECRET):
         raw = body if isinstance(body, bytes) else json.dumps(body).encode()
@@ -44,9 +56,7 @@ class Hook(unittest.TestCase):
     def test_starts_once_with_id_only(self):
         self.assertEqual(self.post(self.hook()), 202)
         self.assertEqual(self.post(self.hook()), 200)
-        self.srv.jobs.join()
-        self.assertEqual([c for c, _ in self.calls], [["agent", "look at INC-7"]])
-        self.assertNotIn("shell", self.calls[0][1])
+        self.assertEqual(self.calls(), ["look at INC-7"])
 
     def test_rejects(self):
         self.assertEqual(self.post(self.hook(), sign=False), 401)
@@ -56,8 +66,32 @@ class Hook(unittest.TestCase):
         for bad in ("INC-7; id", "INC-7\n", "--help", 7, None):
             self.assertEqual(self.post(self.hook(inc=bad)), 400)
         self.assertEqual(self.post(self.hook(event="other")), 204)
-        self.srv.jobs.join()
-        self.assertEqual(self.calls, [])
+        self.assertEqual(self.calls(), [])
+
+    def test_timeout_stops_the_whole_group(self):
+        self.start("import subprocess, sys, time; p = subprocess.Popen(['sleep', '60']);"
+                   "open(sys.argv[1], 'a').write(str(p.pid)); time.sleep(60)", timeout=2)
+        self.assertEqual(self.post(self.hook()), 202)
+        child = int(self.calls()[0])
+        self.assertIn("agent failed: TimeoutExpired", self.out.getvalue())
+        for _ in range(50):
+            try:
+                os.kill(child, 0)
+            except ProcessLookupError:
+                return
+            time.sleep(0.1)
+        self.fail("the agent's child is still running")
+
+    def test_silent_and_slow_clients_are_cut(self):
+        with mock.patch.object(webhook, "REQUEST_SECONDS", 1):
+            socks = [socket.create_connection(self.srv.server_address) for _ in range(40)]
+            self.addCleanup(lambda: [s.close() for s in socks])
+            socks[0].sendall(b"POST / HTTP/1.1\r\nContent-Length: 1000\r\n\r\n")
+            time.sleep(0.5)
+            self.assertLess(threading.active_count(), 3 * webhook.MAX_CONNECTIONS)
+            socks[0].sendall(b"x")
+            time.sleep(1.5)
+        self.assertEqual(self.post(self.hook()), 202)
 
 
 if __name__ == "__main__":

@@ -80,7 +80,7 @@ notify:
       url_env: ARGUS_WEBHOOK_URL
       secret_env: ARGUS_WEBHOOK_SECRET         # ≥32 символов
       token_env: ARGUS_WEBHOOK_TOKEN           # необязательный Bearer
-      allow_http: ${ARGUS_WEBHOOK_ALLOW_HTTP:-false}   # true — http://, только для приёмника на той же машине
+      allow_http_env: ARGUS_WEBHOOK_ALLOW_HTTP # true или 1 — http://, только для приёмника на той же машине
 
 # Обратный канал «заблокировать адрес» из карточки инцидента и автоблокировка.
 # Оба исполнителя выключены, пока не заданы адреса; приватные IP не блокируются никогда.

@@ -3,12 +3,12 @@
 
     export ARGUS_WEBHOOK_SECRET=...            # the same value as in the ARGUS .env
     python3 webhook.py --listen 127.0.0.1:8787 -- \\
-        claude -p "Investigate {id} with the argus-incident skill and submit the verdict" \\
-        --allowedTools "mcp__argus,Skill,Read,Write,Bash(python3:*)"
+        claude -p "Investigate {id} with the argus-incident skill and submit the verdict" ...
 
 Everything after -- is the command; {id} becomes the incident number. Nothing else from the
-request reaches the command: names and titles in it may be written by the attacker.
-Incidents run one at a time. Standard library only.
+request reaches the command. The agent still reads log text that an attacker may have written,
+so give it narrow permissions: the full command is on the MCP page of the console.
+Incidents run one at a time; a failed run is logged and not repeated. POSIX, standard library only.
 """
 import argparse
 import hashlib
@@ -17,6 +17,8 @@ import json
 import os
 import queue
 import re
+import signal
+import socket
 import ssl
 import subprocess
 import sys
@@ -26,17 +28,48 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 EVENTS = ("incident.created", "incident.escalated")
 MAX_BODY = 1024 * 1024
+MAX_CONNECTIONS = 16
+REQUEST_SECONDS = 15
+
+
+def cut(sock):
+    try:
+        socket.socket.shutdown(sock, socket.SHUT_RDWR)
+    except OSError:
+        pass
 
 
 class Receiver(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, addr, secret, command, timeout=1800, run=subprocess.run):
+    def __init__(self, addr, secret, command, timeout=1800):
         super().__init__(addr, Handler)
-        self.secret, self.command, self.timeout, self.run = secret.encode(), command, timeout, run
+        self.secret, self.command, self.timeout = secret.encode(), command, timeout
+        self.agent = None
+        self.slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
         self.jobs = queue.Queue(maxsize=100)
         self.seen, self.lock = OrderedDict(), threading.Lock()
         threading.Thread(target=self.work, daemon=True).start()
+
+    # Anyone can connect before the signature is checked: few connections, each with a deadline.
+    def process_request(self, request, client_address):
+        if self.slots.acquire(blocking=False):
+            super().process_request(request, client_address)
+        else:
+            self.shutdown_request(request)  # ARGUS will retry
+
+    def process_request_thread(self, request, client_address):
+        deadline = threading.Timer(REQUEST_SECONDS, cut, [request])
+        deadline.daemon = True
+        deadline.start()
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            deadline.cancel()
+            self.slots.release()
+
+    def handle_error(self, request, client_address):
+        print(f"{client_address[0]} dropped: {type(sys.exc_info()[1]).__name__}", flush=True)
 
     def signed(self, body, header):
         want = "sha256=" + hmac.new(self.secret, body, hashlib.sha256).hexdigest()
@@ -63,17 +96,29 @@ class Receiver(ThreadingHTTPServer):
             incident = self.jobs.get()
             print(f"{incident}: agent started", flush=True)
             try:
-                r = self.run([a.replace("{id}", incident) for a in self.command], env=env,
-                             stdin=subprocess.DEVNULL, timeout=self.timeout)
-                print(f"{incident}: agent finished, exit code {r.returncode}", flush=True)
+                # Its own process group, so that a timeout also stops what the agent has started.
+                self.agent = subprocess.Popen([a.replace("{id}", incident) for a in self.command], env=env,
+                                              stdin=subprocess.DEVNULL, start_new_session=True)
+                code = self.agent.wait(self.timeout)
+                print(f"{incident}: agent finished, exit code {code}", flush=True)
             except (OSError, subprocess.SubprocessError) as err:
                 print(f"{incident}: agent failed: {type(err).__name__}", flush=True)
             finally:
+                self.stop_agent()
                 self.jobs.task_done()
+
+    def stop_agent(self):
+        agent, self.agent = self.agent, None
+        if agent:
+            try:
+                os.killpg(agent.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+            agent.wait()
 
 
 class Handler(BaseHTTPRequestHandler):
-    timeout = 15
+    timeout = REQUEST_SECONDS
 
     def do_POST(self):
         self.send_response(self.handle_hook())
@@ -89,6 +134,8 @@ class Handler(BaseHTTPRequestHandler):
         if not 0 < size <= MAX_BODY:
             return 413
         body = self.rfile.read(size)
+        if len(body) < size:
+            return 400
         if not self.server.signed(body, self.headers.get("X-Argus-Signature")):
             return 401
         try:
@@ -125,11 +172,14 @@ def main():
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ctx.load_cert_chain(a.cert, a.key)
         srv.socket = ctx.wrap_socket(srv.socket, server_side=True, do_handshake_on_connect=False)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     print(f"listening on {a.listen}", flush=True)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
         pass
+    finally:
+        srv.stop_agent()
 
 
 if __name__ == "__main__":

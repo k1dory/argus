@@ -495,6 +495,18 @@ func TestBuildConfig(t *testing.T) {
 	if routes, problems := Build([]TargetConfig{plain}, getenv); len(routes) != 1 || len(problems) != 0 {
 		t.Fatalf("allow_http: routes=%d problems=%v", len(routes), problems)
 	}
+	for v, want := range map[string]int{"true": 1, "1": 1, "": 0, "false": 0, "да": 0} {
+		fromEnv := TargetConfig{Name: "plain", URLEnv: "PLAIN_URL", SecretEnv: "HOOK_SECRET", AllowHTTPEnv: "ALLOW_HTTP"}
+		routes, _ := Build([]TargetConfig{fromEnv}, func(k string) string {
+			if k == "ALLOW_HTTP" {
+				return v
+			}
+			return getenv(k)
+		})
+		if len(routes) != want {
+			t.Fatalf("allow_http_env=%q: routes=%d, ожидалось %d", v, len(routes), want)
+		}
+	}
 }
 
 func TestBackoffGrowsAndCaps(t *testing.T) {
