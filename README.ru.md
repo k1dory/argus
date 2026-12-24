@@ -16,14 +16,20 @@ Kubernetes и CI в ClickHouse, находит в них атаки и сбои 
 
 ## Попробовать
 
-Нужны Docker с Compose, 8 ГБ памяти и python3. Занятые порты команда назовёт сама.
+Нужны Docker с Compose, 8 ГБ памяти, git и python3. Занятые порты команда назовёт сама.
 
 ```sh
-git clone https://github.com/k1dory/argus && cd argus
-./scripts/argus quickstart
+# Демо с вымышленной атакой из ролика
+curl -fsSL https://raw.githubusercontent.com/k1dory/argus/main/install.sh | bash -s -- --demo
+
+# Пустой ARGUS для своих логов
+curl -fsSL https://raw.githubusercontent.com/k1dory/argus/main/install.sh | bash -s -- --host siem.example.org
 ```
 
-Команда скачает готовые образы (если их нет для этого кода или процессора — соберёт за несколько минут), зальёт вымышленную атаку из ролика и напечатает адрес и пароль.
+Скрипт скачает последний выпуск в `./argus`. Он не просит sudo и не ставит Docker.
+Демо руками: `git clone https://github.com/k1dory/argus && cd argus && ./scripts/argus quickstart`.
+
+Демо скачает готовые образы (если их нет для этого кода или процессора — соберёт за несколько минут), зальёт вымышленную атаку из ролика и напечатает адрес и пароль.
 Через минуту в консоли будут инциденты.
 
 ## Чем отличается

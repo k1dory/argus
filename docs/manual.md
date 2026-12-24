@@ -120,6 +120,10 @@ make demo                   # записанный трафик и неделя 
 реестра, `CONSOLE_HOST=localhost`, запись трафика и пароль консоли в конце. На каталог с уже
 настроенным `.env` команда не действует.
 
+`install.sh` в корне репозитория скачивает последний выпуск в `./argus` и ставит ARGUS на
+готовых образах, без `make` и сборки; `--host ИМЯ` задаёт адрес консоли. С `--demo` вместо
+этого запускает `quickstart`. Готовую установку не обновляет (раздел «Обновление»).
+
 `argus init` генерирует пароли семи пользователей ClickHouse, `ENGINE_TOKEN`,
 `ARGUS_INGEST_TOKEN`, `ARGUS_API_TOKEN`, `ARGUS_MCP_HTTP_TOKEN`,
 `ARGUS_PSEUDONYM_KEY`, `POLICYD_TOKEN`,
