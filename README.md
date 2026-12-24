@@ -98,5 +98,5 @@ This is a 1.0 release candidate. The [pre-deployment checklist](docs/manual.md#Ð
 and the [Ansible role](deploy/ansible/README.md) docs are in Russian.
 
 The collector and engine are written in Go, the console in Next.js, storage is ClickHouse.
-[Contributing](CONTRIBUTING.md) (in Russian; issues and pull requests in English are welcome).
+[Contributing](CONTRIBUTING.md). Issues and pull requests in English are welcome.
 License: [AGPL-3.0](LICENSE). Report vulnerabilities as described in [SECURITY.md](SECURITY.md).

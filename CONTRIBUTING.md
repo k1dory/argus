@@ -1,41 +1,43 @@
-# Участие в разработке ARGUS
+# Contributing to ARGUS
 
-Спасибо за вклад. Перед работой прочитайте [README](README.ru.md) и
-[политику безопасности](SECURITY.md). Не добавляйте в задачи, PR и тестовые
-фикстуры настоящие события, персональные данные, токены и пароли.
+[Русская версия](CONTRIBUTING.ru.md)
 
-## Изменения
+Thank you for contributing. Before you start, read the [README](README.md) and
+the [security policy](SECURITY.md). Keep real events, personal data, tokens and
+passwords out of issues, pull requests and test fixtures.
 
-1. Сначала опишите проблему и ожидаемое поведение в задаче. Для исправления
-   ошибки приложите обезличенный пример события или шаги воспроизведения.
-2. Делайте небольшие PR с объяснением влияния на приём событий, расследование
-   и обновление существующей установки. Изменения схемы ClickHouse добавляйте
-   новым идемпотентным файлом в `clickhouse/migrations/`; уже применённые
-   миграции не редактируйте.
-3. Для правил добавляйте тестовые события и ожидаемые срабатывания в
-   `fixtures/` и `rules/tests/`. Для изменений поведения кода добавляйте тест,
-   который воспроизводит ошибку или проверяет значимый сценарий.
-4. Обновляйте `docs/manual.md` при изменении настроек. Изменение поведения для пользователя —
-   файл `changes/unreleased/<ветка>.md` (формат — в `changes/unreleased/README.md`);
-   `CHANGELOG.md` правит только релиз (`scripts/changelog-release.sh`, запускается с чистого
-   дерева — фрагменты закоммичены), CI это проверяет.
-   Не включайте в PR `.env` и локальные данные.
-5. В `main` не пушат напрямую — ни люди, ни агенты: работайте в отдельной
-   ветке и открывайте PR в `main`. Пока репозиторий приватный на бесплатном
-   плане GitHub, ruleset `protect-main` не применяется, и для людей это
-   договорённость. Агентов Claude Code от случайного push в `main` страхует
-   хук из `.claude/settings.json`.
+## Changes
 
-## Ревью
+1. Describe the problem and expected behavior in an issue first. For bug fixes,
+   include an anonymized sample event or steps to reproduce the problem.
+2. Keep pull requests small and explain their impact on event ingestion,
+   investigations and upgrades. Add ClickHouse schema changes as a new,
+   idempotent file in `clickhouse/migrations/`. Leave applied migrations intact.
+3. For rule changes, add test events and expected matches in `fixtures/` and
+   `rules/tests/`. For behavior changes, add a test that reproduces the bug or
+   covers the relevant scenario.
+4. Update `docs/manual.md` whenever settings change. For user-facing behavior
+   changes, add `changes/unreleased/<branch>.md` using the format in
+   `changes/unreleased/README.md`. Update `CHANGELOG.md` only at release time
+   using `scripts/changelog-release.sh`. Run it from a clean working tree with
+   the fragments committed. CI checks this. Keep `.env` and local data out of
+   pull requests.
+5. Work on a separate branch and open a pull request against `main`. This
+   applies to people and agents. On the free GitHub plan, the `protect-main`
+   ruleset does not apply while the repository is private, so contributors
+   follow this by agreement. A hook in `.claude/settings.json` guards against
+   accidental pushes to `main` by Claude Code.
 
-На каждый PR в `main` автоматически приходит ревью Claude Code
-(`.github/workflows/claude-review.yml`): inline-комментарии с приоритетом
-P1 (потеря данных, безопасность, падение) или P2 и итоговый комментарий.
-Замечания P1 исправляются до слияния; на P2 ответьте исправлением или
-объяснением в треде. Новый пуш в ветку PR запускает ревью заново.
-Черновики и PR из форков автоматически не ревьюятся.
+## Review
 
-## Локальная проверка
+Claude Code automatically reviews pull requests against `main` through
+`.github/workflows/claude-review.yml`. It leaves inline findings marked P1
+(data loss, security or crashes) or P2, plus a summary. Resolve P1 findings
+before merging. Address P2 findings with a fix or an explanation in the
+thread. A push to the pull request branch starts a new review. Draft and fork
+pull requests are excluded from automatic review.
+
+## Local checks
 
 ```sh
 make test
@@ -43,18 +45,22 @@ make check
 make lint
 ```
 
-Для консоли: `cd web && npm test && npm run lint && npm run typecheck`; тесты живого
-ClickHouse (`tests/*-ch.test.ts`) выполняются при заданном
-`ARGUS_TEST_CLICKHOUSE_URL`, иначе пропускаются. Для конкретного Go-модуля:
-`cd collector && go test ./...` (аналогично `engine`, `policyd`, `mcp`, `triage`).
-Правила — `./scripts/argus rules test`. На живом стенде (`make up-dev && make demo`) —
-`./scripts/api-smoke.sh`: контракты API консоли для агентов. CI дополнительно
-собирает образы и на push в `main` гоняет `./scripts/e2e.sh` (стек с нуля, replay,
-инциденты, тот же смоук). Слои тестов описаны в `docs/manual.md`, раздел «Тесты»; изменение
-маршрута `/api/*` сопровождайте правкой `api/openapi.yaml`.
+For the console, run `cd web && npm test && npm run lint && npm run typecheck`.
+The live ClickHouse tests (`tests/*-ch.test.ts`) run when
+`ARGUS_TEST_CLICKHOUSE_URL` is set. For a specific Go module, run
+`cd collector && go test ./...`, or use the same command in `engine`,
+`policyd`, `mcp` or `triage`.
 
-## Совместимость
+Run `./scripts/argus rules test` to test the rules. After starting a local stack
+with `make up-dev && make demo`, run `./scripts/api-smoke.sh` to check the
+console API contract for agents. CI also builds images and runs
+`./scripts/e2e.sh` on pushes to `main`. That script starts the stack from
+scratch, replays events, checks incidents and runs the same smoke test. See
+the testing section in `docs/manual.md` for the test layers. When you change
+an `/api/*` route, update `api/openapi.yaml` as well.
 
-Новый релиз должен читать данные и конфигурацию предыдущего релиза без
-ручной правки базы. Если требуется пересборка таблицы или остановка записи,
-приложите отдельный план обновления, отката и проверки сохранности данных.
+## Compatibility
+
+A new release must read the previous release's data and configuration without
+manual database changes. If a table rebuild or pause in writes is needed,
+include a plan for the upgrade, rollback and data-integrity checks.
