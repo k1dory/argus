@@ -8,3 +8,5 @@
 - **Проверка инструкции на прошлых инцидентах.** `argus-mcp` с `ARGUS_MCP_TRIAL=1` даёт агенту
   закрытые людьми инциденты без их ответов, а `/rules/agreement` показывает совпадения и
   пропущенные угрозы. Миграция 0049, новый грант `INSERT ON argus.agent_verdicts` у `argus_console`.
+- **Скилл `argus-incident` для агента.** По инциденту собирает `incident.html` с путём атаки и
+  `postmortem.md`; установка — `cp -r skills/argus-incident ~/.claude/skills/`.
