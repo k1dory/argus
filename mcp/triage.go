@@ -94,14 +94,10 @@ func incidentID(raw string) (string, error) {
 
 // postVerdict — запись вывода под отдельным токеном. Успех — только подтверждение
 // консоли: 201 и JSON с этим же инцидентом и режимом.
-func (c *client) postVerdict(ctx context.Context, id, mode, token string, doc any) error {
-	b, err := json.Marshal(doc)
-	if err != nil {
-		return err
-	}
+func (c *client) postVerdict(ctx context.Context, id, mode, token string, b []byte) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(c.base, "/")+"/api/incidents/"+id+"/triage", bytes.NewReader(b))
 	if err != nil {
-		return err
+		return &consoleError{text: "вывод не записан: запрос не собран, проверьте ARGUS_URL", detail: err.Error()}
 	}
 	req.Header.Set("Content-Type", "application/json")
 	out, err := c.do(req, token, http.StatusCreated, 1<<20)
@@ -109,8 +105,12 @@ func (c *client) postVerdict(ctx context.Context, id, mode, token string, doc an
 	if errors.As(err, &se) {
 		return newVerdictError(se)
 	}
+	var ce *consoleError
+	if errors.As(err, &ce) {
+		return &consoleError{text: "вывод не записан: " + ce.text, detail: ce.detail}
+	}
 	if err != nil {
-		return fmt.Errorf("вывод не записан: %w", err)
+		return err
 	}
 	var saved struct {
 		ID         string `json:"id"`
@@ -118,7 +118,7 @@ func (c *client) postVerdict(ctx context.Context, id, mode, token string, doc an
 		Mode       string `json:"mode"`
 	}
 	if json.Unmarshal(out, &saved) != nil || saved.ID == "" || saved.IncidentID != id || saved.Mode != mode {
-		return fmt.Errorf("запись вывода не подтверждена: %w", errUnexpectedAnswer)
+		return &consoleError{text: "запись вывода не подтверждена: " + errUnexpectedAnswer.text}
 	}
 	return nil
 }
@@ -168,6 +168,8 @@ const (
 	maxCheck   = 300
 	maxFinding = 1000
 	maxMissing = 300
+	// maxVerdictBody — предел тела запроса, байт (VERDICT_MAX_BYTES).
+	maxVerdictBody = 128 << 10
 )
 
 var verdictFieldRe = regexp.MustCompile(`^(?:agent|mode|instruction_version|verdict|confidence|summary|checks|missing|checks\[\d{1,3}\](?:\.check|\.finding)|missing\[\d{1,3}\])$`)
@@ -195,10 +197,10 @@ func verdictFieldHint(field string) string {
 // forModel — отказ для профиля triage. В запросе были настоящие имена, и ответ
 // консоли или прокси может их повторить, поэтому из ответа берутся только код и
 // названия полей, а текст — свой.
-func (e *verdictError) forModel() error {
+func (e *verdictError) forModel() string {
 	reason, ok := verdictRefusals[e.Code]
 	if !ok {
-		return fmt.Errorf("вывод не записан: консоль ответила %d", e.status)
+		return fmt.Sprintf("вывод не записан: консоль ответила %d", e.status)
 	}
 	parts := []string{reason}
 	for _, pr := range e.Problems {
@@ -211,7 +213,7 @@ func (e *verdictError) forModel() error {
 		}
 		parts = append(parts, field)
 	}
-	return fmt.Errorf("вывод не принят (%d): %s", e.status, strings.Join(parts, "; "))
+	return fmt.Sprintf("вывод не принят (%d): %s", e.status, strings.Join(parts, "; "))
 }
 
 type checkIn struct {
@@ -247,10 +249,12 @@ const maxCardName = 256
 // из-за них модель исправить не может: она их не видит. Поэтому то, что консоль не
 // принимает (управляющие и невидимые символы), показано кодом, слишком длинное имя
 // обрезано с пометкой, а имя, с которым текст превысил бы предел, остаётся псевдонимом.
-func (p *profile) cardText(s string, max int) string {
+//
+// names=false — псевдонимы не заменяются.
+func (p *profile) cardText(s string, max int, names bool) string {
 	s = strings.TrimSpace(visible(strings.ReplaceAll(s, "\r\n", "\n"), "\n\t"))
 	total := textLen(s)
-	if total > max {
+	if !names || total > max {
 		return s // сократить может сама модель: отказ консоли не зависит от длины имён
 	}
 	found := pseudonymInText.FindAllString(s, -1)
@@ -258,20 +262,20 @@ func (p *profile) cardText(s string, max int) string {
 	for _, m := range found {
 		count[m]++
 	}
-	names := map[string]string{}
+	shown := map[string]string{}
 	for _, m := range found {
 		real, ok := p.red.Resolve(m)
-		if _, done := names[m]; done || !ok {
+		if _, done := shown[m]; done || !ok {
 			continue
 		}
 		name := cardName(real)
 		if grow := count[m] * (textLen(name) - textLen(m)); total+grow <= max {
-			names[m] = name
+			shown[m] = name
 			total += grow
 		}
 	}
 	return pseudonymInText.ReplaceAllStringFunc(s, func(m string) string {
-		if name, ok := names[m]; ok {
+		if name, ok := shown[m]; ok {
 			return name
 		}
 		return m
@@ -311,6 +315,27 @@ func visible(s, keep string) string {
 		b.WriteRune(r)
 	}
 	return b.String()
+}
+
+// verdictBody — тело запроса с выводом. HTML не экранируется: «<» занял бы шесть байт
+// вместо одного, и вывод в пределах всех полей не поместился бы в предел тела.
+func (p *profile) verdictBody(in verdictIn, mode string, names bool) ([]byte, error) {
+	checks := make([]checkIn, 0, len(in.Checks))
+	for _, x := range in.Checks {
+		checks = append(checks, checkIn{Check: p.cardText(x.Check, maxCheck, names), Finding: p.cardText(x.Finding, maxFinding, names)})
+	}
+	missing := make([]string, 0, len(in.Missing))
+	for _, m := range in.Missing {
+		missing = append(missing, p.cardText(m, maxMissing, names))
+	}
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	err := enc.Encode(map[string]any{
+		"agent": in.Agent, "mode": mode, "instruction_version": in.InstructionVersion, "verdict": in.Verdict,
+		"confidence": in.Confidence, "summary": p.cardText(in.Summary, maxSummary, names), "checks": checks, "missing": missing,
+	})
+	return bytes.TrimSpace(b.Bytes()), err
 }
 
 const noInstruction = "У этого правила нет инструкции. Действуй по общему порядку: проверь, что было с тем же субъектом и узлом " +
@@ -376,21 +401,13 @@ func addTriageTools(server *mcp.Server, c *client, ps *profiles, o triageOptions
 			if in.Agent == "" {
 				in.Agent = "agent"
 			}
-			checks := make([]checkIn, 0, len(in.Checks))
-			for _, x := range in.Checks {
-				checks = append(checks, checkIn{Check: p.cardText(x.Check, maxCheck), Finding: p.cardText(x.Finding, maxFinding)})
+			body, err := p.verdictBody(in, mode, true)
+			if err == nil && len(body) > maxVerdictBody {
+				// Имена не должны решать, примет ли консоль вывод.
+				body, err = p.verdictBody(in, mode, false)
 			}
-			missing := make([]string, 0, len(in.Missing))
-			for _, m := range in.Missing {
-				missing = append(missing, p.cardText(m, maxMissing))
-			}
-			err = c.postVerdict(ctx, id, mode, o.agentToken, map[string]any{
-				"agent": in.Agent, "mode": mode, "instruction_version": in.InstructionVersion, "verdict": in.Verdict,
-				"confidence": in.Confidence, "summary": p.cardText(in.Summary, maxSummary), "checks": checks, "missing": missing,
-			})
-			var refused *verdictError
-			if errors.As(err, &refused) && p.triage() {
-				err = refused.forModel()
+			if err == nil {
+				err = c.postVerdict(ctx, id, mode, o.agentToken, body)
 			}
 			if err != nil {
 				return p.toolError(err)

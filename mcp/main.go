@@ -80,7 +80,8 @@ func (c *client) do(req *http.Request, token string, want int, maxLen int64) ([]
 	h.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := h.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("консоль ARGUS недоступна: %w", err)
+		// Причина бывает цитатой ответа: битый заголовок, Location, который не разбирается.
+		return nil, &consoleError{text: "консоль ARGUS недоступна или ответила не по HTTP", detail: err.Error()}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode/100 == 3 {
@@ -88,29 +89,44 @@ func (c *client) do(req *http.Request, token string, want int, maxLen int64) ([]
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxLen+1))
 	if err != nil {
-		return nil, fmt.Errorf("чтение ответа консоли: %w", err)
+		return nil, &consoleError{text: "ответ консоли оборвался", detail: err.Error()}
 	}
 	if int64(len(body)) > maxLen {
-		return nil, fmt.Errorf("ответ консоли больше %d МБ — уменьшите limit или сузьте запрос", maxLen>>20)
+		return nil, &consoleError{text: fmt.Sprintf("ответ консоли больше %d МБ — уменьшите limit или сузьте запрос", maxLen>>20)}
 	}
 	if resp.StatusCode != want {
 		return nil, &statusError{status: resp.StatusCode, body: body}
 	}
 	if !json.Valid(body) {
-		return nil, fmt.Errorf("консоль вернула не JSON (%s): проверьте ARGUS_URL", resp.Header.Get("Content-Type"))
+		return nil, &consoleError{text: "консоль вернула не JSON: проверьте ARGUS_URL", detail: resp.Header.Get("Content-Type")}
 	}
 	return body, nil
 }
 
-// redirectError — в тексте только протокол и хост адреса: в пути и query бывают токены входа.
-func redirectError(resp *http.Response) error {
-	to := ""
-	if u, err := resp.Location(); err == nil && u.Host != "" {
-		to = " на «" + u.Scheme + "://" + u.Host + "»"
+// consoleError — сбой обращения к консоли. text — только свои слова; detail —
+// подробность, в которой может быть текст ответа: заголовок, адрес, цитата тела.
+// Модели в профиле triage detail не передаётся (profile.toolError): в ответе бывают
+// настоящие имена, а редактор узнаёт только известные ему.
+type consoleError struct{ text, detail string }
+
+func (e *consoleError) Error() string {
+	if e.detail == "" {
+		return e.text
 	}
-	return fmt.Errorf("консоль ответила перенаправлением (%d)%s: токен туда не отправлен, запрос не выполнен. "+
+	return e.text + " (" + e.detail + ")"
+}
+
+func (e *consoleError) forModel() string { return e.text }
+
+// redirectError — в подробности только протокол и хост: в пути и query бывают токены входа.
+func redirectError(resp *http.Response) error {
+	e := &consoleError{text: fmt.Sprintf("консоль ответила перенаправлением (%d): токен туда не отправлен, запрос не выполнен. "+
 		"ARGUS_URL должен вести прямо на консоль (тот же протокол, хост и порт), а прокси с единым входом — "+
-		"пропускать /api/* с заголовком Authorization без страницы входа", resp.StatusCode, to)
+		"пропускать /api/* с заголовком Authorization без страницы входа", resp.StatusCode)}
+	if u, err := resp.Location(); err == nil && u.Host != "" {
+		e.detail = "адрес перенаправления: " + u.Scheme + "://" + u.Host
+	}
+	return e
 }
 
 // statusError — ответ с неожиданным кодом. body пишет консоль или прокси перед ней.
@@ -123,6 +139,10 @@ func (e *statusError) Error() string {
 	return fmt.Sprintf("консоль ответила %d: %s", e.status, trim(string(e.body), 500))
 }
 
+func (e *statusError) forModel() string {
+	return fmt.Sprintf("консоль ответила %d", e.status)
+}
+
 // get — чтение из API консоли. need — поля, без которых ответ не от этого метода
 // API (JSON страницы входа, чужой сервис): иначе модель приняла бы его за «ничего не найдено».
 func (c *client) get(ctx context.Context, path string, q url.Values, need ...string) (json.RawMessage, error) {
@@ -132,13 +152,13 @@ func (c *client) get(ctx context.Context, path string, q url.Values, need ...str
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
-		return nil, err
+		return nil, &consoleError{text: "запрос к консоли не собран: проверьте ARGUS_URL", detail: err.Error()}
 	}
 	body, err := c.do(req, c.token, http.StatusOK, maxBody)
 	if err != nil {
 		var se *statusError
 		if errors.As(err, &se) && se.status == http.StatusUnauthorized {
-			return nil, errors.New("консоль отклонила токен (401): проверьте ARGUS_API_TOKEN у консоли и у MCP")
+			return nil, &consoleError{text: "консоль отклонила токен (401): проверьте ARGUS_API_TOKEN у консоли и у MCP"}
 		}
 		return nil, err
 	}
@@ -156,7 +176,7 @@ func (c *client) get(ctx context.Context, path string, q url.Values, need ...str
 	return body, nil
 }
 
-var errUnexpectedAnswer = errors.New("ответ не похож на ответ API консоли ARGUS: проверьте ARGUS_URL и прокси перед консолью")
+var errUnexpectedAnswer = &consoleError{text: "ответ не похож на ответ API консоли ARGUS: проверьте ARGUS_URL и прокси перед консолью"}
 
 // ---- входы инструментов ----
 
@@ -254,10 +274,10 @@ func decode(body []byte) (any, error) {
 	dec.UseNumber()
 	var v any
 	if err := dec.Decode(&v); err != nil {
-		return nil, fmt.Errorf("ответ консоли не разбирается как JSON: %w", err)
+		return nil, &consoleError{text: "ответ консоли не разбирается как JSON", detail: err.Error()}
 	}
 	if dec.More() {
-		return nil, errors.New("ответ консоли не разбирается как JSON: данные после конца документа")
+		return nil, &consoleError{text: "ответ консоли не разбирается как JSON: данные после конца документа"}
 	}
 	return v, nil
 }

@@ -150,7 +150,7 @@ func actorTool(c *client, ps *profiles, now func() time.Time) func(context.Conte
 			}
 			var res actorResolution
 			if err := json.Unmarshal(body, &res); err != nil {
-				return p.toolError(fmt.Errorf("ответ резолва не разбирается: %w", err), known...)
+				return p.toolError(&consoleError{text: "ответ резолва не разбирается", detail: err.Error()}, known...)
 			}
 			// Не привязан или неоднозначно — ответ как есть: модель решает,
 			// что делать дальше (искать по сырому значению, спросить человека).

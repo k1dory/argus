@@ -162,9 +162,17 @@ func (c *strictConsole) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		c.refuse(w, body)
 		return
 	}
+	if len(body) > 128<<10 { // VERDICT_MAX_BYTES
+		w.WriteHeader(http.StatusRequestEntityTooLarge)
+		_, _ = io.WriteString(w, `{"error":"payload_too_large","detail":"вывод больше 131072 байт"}`)
+		return
+	}
 	var d verdictDoc
 	_ = json.Unmarshal(body, &d)
 	problems := []string{}
+	if len(d.Checks) == 0 || len(d.Checks) > 20 {
+		problems = append(problems, "checks: нужен список от 1 до 20 пунктов")
+	}
 	text := func(path, s string, max int) {
 		switch s = strings.TrimSpace(s); {
 		case s == "":
@@ -305,6 +313,151 @@ func TestRefusalDoesNotRevealName(t *testing.T) {
 				t.Fatal("имя не ушло в консоль — проверять нечего")
 			}
 			if !isErr || !strings.Contains(out, tc.want) || strings.Contains(out, "petrov") {
+				t.Fatalf("isErr=%v %s", isErr, out)
+			}
+		})
+	}
+}
+
+// fullVerdict — вывод из checks проверок, где каждое поле почти целиком состоит из имени длиной 256.
+func fullVerdict(subj string, checks int) map[string]any {
+	text := func(limit int) string { return strings.TrimSpace(strings.Repeat(subj+" ", limit/257)) }
+	list := make([]map[string]any, checks)
+	for i := range list {
+		list[i] = map[string]any{"check": text(300), "finding": text(1000)}
+	}
+	missing := make([]string, 10)
+	for i := range missing {
+		missing[i] = text(300)
+	}
+	return map[string]any{"id": "INC-7", "verdict": "true_positive", "confidence": "low", "summary": text(2000), "checks": list, "missing": missing}
+}
+
+// Вывод, где имена заполняют все поля до предела, помещается и в предел тела запроса.
+func TestNamesDoNotOverflowRequestBody(t *testing.T) {
+	for _, unit := range []string{"<", ">", "&", `"`, `\`, "д", "漢", "😀"} {
+		t.Run(unit, func(t *testing.T) {
+			name := strings.Repeat(unit, 256/len(utf16.Encode([]rune(unit))))
+			con := &strictConsole{actor: name}
+			s, subj := pseudonymSession(t, con)
+			out, isErr := s.call("submit_verdict", fullVerdict(subj, 20))
+			if isErr || con.posted == nil {
+				t.Fatalf("вывод не записан: %s", out)
+			}
+			if strings.Count(con.posted.Summary, name) != 2000/257 || con.posted.Checks[19].Check != name || con.posted.Missing[9] != name {
+				t.Fatal("имя в карточке не восстановлено")
+			}
+		})
+	}
+}
+
+// Проверок больше, чем принимает консоль: с именами тело не помещается, поэтому уходит с
+// псевдонимами, и модель узнаёт настоящую причину отказа, а не размер, зависящий от имён.
+func TestOversizedBodyFallsBackToPseudonyms(t *testing.T) {
+	con := &strictConsole{actor: strings.Repeat("漢", 256)}
+	s, subj := pseudonymSession(t, con)
+	out, isErr := s.call("submit_verdict", fullVerdict(subj, 60))
+	if !isErr || !strings.Contains(out, "checks: от 1 до 20 проверок") {
+		t.Fatalf("isErr=%v %s", isErr, out)
+	}
+}
+
+// rawAnswer — ответ байт в байт: так отвечает неисправный прокси, и net/http
+// цитирует такой ответ в своих ошибках.
+func rawAnswer(raw string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			panic(err)
+		}
+		_, _ = io.WriteString(conn, raw)
+		_ = conn.Close()
+	}
+}
+
+// Любой сбой обращения к консоли в профиле triage: ничего из ответа — ни из
+// заголовков, ни из тела, ни из Location — до модели не доходит.
+func TestTriageErrorsCarryNothingFromResponse(t *testing.T) {
+	const name = "petrov"
+	answer := func(status int, header, value, body string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set(header, value)
+			w.WriteHeader(status)
+			_, _ = io.WriteString(w, body)
+		}
+	}
+	both := func(get, post http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPost {
+				post(w, r)
+				return
+			}
+			get(w, r)
+		}
+	}
+	for label, tc := range map[string]struct {
+		h    http.HandlerFunc
+		want string
+	}{
+		"имя в Content-Type":      {both(answer(200, "Content-Type", "text/plain; name=i.petrov", "ok"), answer(201, "Content-Type", "text/plain; name=i.petrov", "ok")), "не JSON"},
+		"не JSON с именем":        {both(answer(200, "X-A", "b", "i.petrov"), answer(201, "X-A", "b", "i.petrov")), "не JSON"},
+		"чужой JSON":              {both(answer(200, "X-A", "b", `{"user":"i.petrov"}`), answer(201, "X-A", "b", `{"id":"i.petrov","incident_id":"i.petrov"}`)), "не похож"},
+		"не те типы":              {both(answer(200, "X-A", "b", `["i.petrov"]`), answer(201, "X-A", "b", `["i.petrov"]`)), "не похож"},
+		"отказ с именем":          {answer(400, "X-Error", "i.petrov", "bad user i.petrov"), "консоль ответила 400"},
+		"401 с именем":            {answer(401, "WWW-Authenticate", "i.petrov", "i.petrov"), "401"},
+		"успех с другим кодом":    {answer(206, "X-A", "i.petrov", "i.petrov"), "консоль ответила 206"},
+		"Location: хост":          {answer(302, "Location", "https://petrov.example/x", ""), "перенаправлением (302)"},
+		"Location: выход из «»":   {answer(302, "Location", "https://a»petrov/x", ""), "перенаправлением (302)"},
+		"Location: путь":          {answer(307, "Location", "/login/petrov?u=petrov", ""), "перенаправлением (307)"},
+		"Location не разбирается": {answer(302, "Location", "http://[petrov", ""), "консоль ARGUS недоступна"},
+		"битая строка статуса":    {rawAnswer("petrov petrov petrov\r\n\r\n"), "консоль ARGUS недоступна"},
+		"битый заголовок":         {rawAnswer("HTTP/1.1 200 OK\r\ni.petrov\r\n\r\n"), "консоль ARGUS недоступна"},
+		"битая длина":             {rawAnswer("HTTP/1.1 200 OK\r\nContent-Length: petrov\r\n\r\n"), "консоль ARGUS недоступна"},
+		"битый хвост chunked":     {rawAnswer("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nx\r\n0\r\ni.petrov\r\n\r\n"), "оборвался"},
+	} {
+		t.Run(label, func(t *testing.T) {
+			s := sessionTo(t, tc.h, profileTriage)
+			for tool, args := range everyTool {
+				if tool == "get_actor" {
+					continue // в triage — только с псевдонимом: тест ниже
+				}
+				out, isErr := s.call(tool, args)
+				if !isErr || strings.Contains(out, name) || !strings.Contains(out, tc.want) {
+					t.Errorf("%s: isErr=%v %s", tool, isErr, out)
+				}
+			}
+		})
+	}
+}
+
+// get_actor — два запроса к консоли, у резолва свой разбор ответа.
+func TestTriageActorErrorsCarryNothingFromResponse(t *testing.T) {
+	for label, tc := range map[string]struct {
+		resolve, passport string
+		status            int
+		want              string
+	}{
+		"резолв не того типа": {`{"status":"resolved","matches":[{"person_id":4242424242}]}`, "", 200, "ответ резолва не разбирается"},
+		"паспорт — не JSON":   {`{"status":"resolved","matches":[{"person_id":"p-1"}]}`, "k.sidorov", 200, "не JSON"},
+		"паспорт — отказ":     {`{"status":"resolved","matches":[{"person_id":"p-1"}]}`, "k.sidorov", 500, "консоль ответила 500"},
+	} {
+		t.Run(label, func(t *testing.T) {
+			s := sessionTo(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case strings.HasPrefix(r.URL.Path, "/api/incidents/"):
+					_, _ = io.WriteString(w, `{"incident":{"incident_id":"INC-7","actor_name":"i.petrov"}}`)
+				case r.URL.Path == "/api/v1/actors":
+					_, _ = io.WriteString(w, tc.resolve)
+				default:
+					w.Header().Set("Content-Type", "text/plain; name=k.sidorov")
+					w.WriteHeader(tc.status)
+					_, _ = io.WriteString(w, tc.passport)
+				}
+			}), profileTriage)
+			card, _ := s.call("get_incident", map[string]any{"id": "INC-7"})
+			out, isErr := s.call("get_actor", map[string]any{"alias": pseudonymInText.FindString(card)})
+			if !isErr || !strings.Contains(out, tc.want) || strings.Contains(out, "sidorov") || strings.Contains(out, "petrov") || strings.Contains(out, "4242424242") {
 				t.Fatalf("isErr=%v %s", isErr, out)
 			}
 		})
