@@ -6,6 +6,7 @@ import { usePathname } from "next/navigation";
 import {
   Activity,
   Bell,
+  Bot,
   Bug,
   ChevronDown,
   Crosshair,
@@ -51,6 +52,7 @@ export const NAV_ITEMS = [
   { href: "/wazuh/mitre", label: "MITRE ATT&CK", icon: Crosshair, wazuh: true },
   { href: "/sources", label: tr("Источники"), icon: Radio },
   { href: "/rules", label: tr("Правила корреляции"), icon: ScrollText },
+  { href: "/mcp", label: "MCP", icon: Bot },
   { href: "/wazuh/policies", label: tr("Политики"), icon: ShieldCheck, wazuh: true },
   { href: "/wazuh/agents", label: tr("Агенты Wazuh"), icon: Server, wazuh: true },
   { href: "/wazuh/manage", label: tr("Управление Wazuh"), icon: Wrench, wazuh: true },

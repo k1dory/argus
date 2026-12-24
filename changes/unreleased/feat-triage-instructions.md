@@ -10,3 +10,6 @@
   пропущенные угрозы. Миграция 0049, новый грант `INSERT ON argus.agent_verdicts` у `argus_console`.
 - **Скилл `argus-incident` для агента.** По инциденту собирает `incident.html` с путём атаки и
   `postmortem.md`; установка — `cp -r skills/argus-incident ~/.claude/skills/`.
+- **Вкладка «MCP» в консоли.** Как подключить Claude Code, Codex или Cursor, поставить скилл и
+  запускать агента вебхуком; видно, отвечает ли MCP-сервер и доходят ли вебхуки. В комплекте скилла —
+  приёмник `webhook.py`. `ARGUS_WEBHOOK_ALLOW_HTTP=true` разрешает http для приёмника на той же машине.

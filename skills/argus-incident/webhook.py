@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+"""Receiver for the ARGUS webhook: checks the signature and starts your agent.
+
+    export ARGUS_WEBHOOK_SECRET=...            # the same value as in the ARGUS .env
+    python3 webhook.py --listen 127.0.0.1:8787 -- \\
+        claude -p "Investigate {id} with the argus-incident skill and submit the verdict" \\
+        --allowedTools "mcp__argus,Skill,Read,Write,Bash(python3:*)"
+
+Everything after -- is the command; {id} becomes the incident number. Nothing else from the
+request reaches the command: names and titles in it may be written by the attacker.
+Incidents run one at a time. Standard library only.
+"""
+import argparse
+import hashlib
+import hmac
+import json
+import os
+import queue
+import re
+import ssl
+import subprocess
+import sys
+import threading
+from collections import OrderedDict
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+EVENTS = ("incident.created", "incident.escalated")
+MAX_BODY = 1024 * 1024
+
+
+class Receiver(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, addr, secret, command, timeout=1800, run=subprocess.run):
+        super().__init__(addr, Handler)
+        self.secret, self.command, self.timeout, self.run = secret.encode(), command, timeout, run
+        self.jobs = queue.Queue(maxsize=100)
+        self.seen, self.lock = OrderedDict(), threading.Lock()
+        threading.Thread(target=self.work, daemon=True).start()
+
+    def signed(self, body, header):
+        want = "sha256=" + hmac.new(self.secret, body, hashlib.sha256).hexdigest()
+        return hmac.compare_digest(want.encode(), (header or "").encode("latin-1", "replace"))
+
+    def accept(self, delivery, incident):
+        """ARGUS delivers at least once: a repeated delivery id must not start a second agent."""
+        with self.lock:
+            if delivery in self.seen:
+                return 200
+            try:
+                self.jobs.put_nowait(incident)
+            except queue.Full:
+                return 503  # ARGUS will retry
+            self.seen[delivery] = True
+            if len(self.seen) > 10000:
+                self.seen.popitem(last=False)
+            return 202
+
+    def work(self):
+        # The agent does not need the webhook secret.
+        env = {k: v for k, v in os.environ.items() if k != "ARGUS_WEBHOOK_SECRET"}
+        while True:
+            incident = self.jobs.get()
+            print(f"{incident}: agent started", flush=True)
+            try:
+                r = self.run([a.replace("{id}", incident) for a in self.command], env=env,
+                             stdin=subprocess.DEVNULL, timeout=self.timeout)
+                print(f"{incident}: agent finished, exit code {r.returncode}", flush=True)
+            except (OSError, subprocess.SubprocessError) as err:
+                print(f"{incident}: agent failed: {type(err).__name__}", flush=True)
+            finally:
+                self.jobs.task_done()
+
+
+class Handler(BaseHTTPRequestHandler):
+    timeout = 15
+
+    def do_POST(self):
+        self.send_response(self.handle_hook())
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def handle_hook(self):
+        self.close_connection = True
+        try:
+            size = int(self.headers.get("Content-Length", ""))
+        except ValueError:
+            return 411
+        if not 0 < size <= MAX_BODY:
+            return 413
+        body = self.rfile.read(size)
+        if not self.server.signed(body, self.headers.get("X-Argus-Signature")):
+            return 401
+        try:
+            hook = json.loads(body)
+            event, delivery, incident = hook["event"], hook["delivery_id"], hook["incident"]["id"]
+        except (ValueError, KeyError, TypeError):
+            return 400
+        if event not in EVENTS:
+            return 204
+        if not isinstance(delivery, str) or not isinstance(incident, str) or not re.fullmatch(r"INC-[0-9]{1,12}", incident):
+            return 400
+        return self.server.accept(delivery, incident)
+
+    def log_message(self, fmt, *args):
+        print(f"{self.client_address[0]} {args[1] if len(args) > 1 else ''}", flush=True)
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--listen", default="127.0.0.1:8787", metavar="HOST:PORT")
+    p.add_argument("--cert", help="TLS certificate, PEM")
+    p.add_argument("--key", help="TLS key, PEM")
+    p.add_argument("--timeout", type=int, default=1800, help="seconds per incident")
+    p.add_argument("command", nargs="+")
+    a = p.parse_args()
+    secret = os.environ.get("ARGUS_WEBHOOK_SECRET", "")
+    if len(secret) < 32:
+        sys.exit("ARGUS_WEBHOOK_SECRET: 32 characters or more, the same value as in the ARGUS .env")
+    if not any("{id}" in x for x in a.command):
+        sys.exit("the command has no {id}: the agent would not know which incident to open")
+    host, _, port = a.listen.rpartition(":")
+    srv = Receiver((host, int(port)), secret, a.command, a.timeout)
+    if a.cert:
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(a.cert, a.key)
+        srv.socket = ctx.wrap_socket(srv.socket, server_side=True, do_handshake_on_connect=False)
+    print(f"listening on {a.listen}", flush=True)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()
