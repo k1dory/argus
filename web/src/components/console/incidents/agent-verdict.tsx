@@ -10,9 +10,9 @@ const tone = (v: string) => (v === "true_positive" ? TONE_COLOR.err : v === "und
 const confidence = (c: number) => (c >= 0.8 ? tr("уверенность высокая") : c >= 0.5 ? tr("уверенность средняя") : tr("уверенность низкая"));
 
 /** Вывод внешнего агента и инструкция, по которой он (или человек) разбирает инцидент. */
-export function AgentVerdictPanel({ verdicts, instruction, now }: { verdicts: StoredVerdict[]; instruction: Instruction | null; now: Date }) {
+export function AgentVerdictPanel({ verdicts, instruction, problem = "", now }: { verdicts: StoredVerdict[]; instruction: Instruction | null; problem?: string; now: Date }) {
   const [last, ...earlier] = verdicts;
-  if (!last && !instruction) return null;
+  if (!last && !instruction && !problem) return null;
   return (
     <Panel label={last ? tr("Вывод агента") : tr("Инструкция к разбору")} meta={last ? tr("подсказка — решение за человеком") : tr("из правила")}>
       {last && (
@@ -49,9 +49,12 @@ export function AgentVerdictPanel({ verdicts, instruction, now }: { verdicts: St
           )}
         </div>
       )}
+      {!instruction && problem && (
+        <p className={`text-[13px] text-[var(--status-warn)] [overflow-wrap:anywhere]${last ? " mt-4 border-t border-border pt-3" : ""}`}>{tr("Инструкция правила не применена: {0}", problem)}</p>
+      )}
       {instruction && (
-        <details className={last ? "mt-4 border-t border-border pt-3" : undefined} open={!last}>
-          <summary className="cursor-pointer text-[13px] text-muted-foreground hover:text-foreground">{tr("Как разбирать это правило")}</summary>
+        <details className={last ? "group mt-4 border-t border-border pt-3" : "group"} open={!last}>
+          <summary className="cursor-pointer text-[13px] text-muted-foreground hover:text-foreground"><span aria-hidden className="mr-1.5 inline-block transition-transform group-open:rotate-90">›</span>{tr("Как разбирать это правило")}</summary>
           <p className="mt-2 whitespace-pre-wrap text-sm [overflow-wrap:anywhere]">{instruction.text}</p>
         </details>
       )}

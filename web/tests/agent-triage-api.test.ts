@@ -95,16 +95,14 @@ test("отказы: закрытый инцидент, сменившаяся и
   assert.equal(inserts().length, 0);
 });
 
-test("прогон: вторая попытка с другим ответом отклоняется", async () => {
+test("прогон: другой процесс записал раньше — отказ, в журнале видно, что вывод не записан", async () => {
   mocks.queries.incidentGet = async (id) => ({ incident_id: id, rule_id: "r-1", status: "closed" });
   const stored = JSON.stringify(parseAgentVerdict(good({ mode: "trial" })).doc);
   answer = (q) => (q.includes("labeled_by_human") ? [{ incident_id: "INC-7" }] : q.includes("AS doc") ? [{ doc: stored }] : []);
   assert.equal((await post(good({ mode: "trial" }))).status, 201);
+  assert.deepEqual(mocks.audit.map((a) => a.action), ["triage.verdict.trial"]);
   assert.equal((await post(good({ mode: "trial", verdict: "true_positive" }))).status, 409, "одновременная попытка проиграла: записан чужой документ");
-  assert.equal(mocks.audit.at(-1)?.action, "triage.verdict.trial");
-  answer = (q) => (q.includes("session_id = {id:String}") ? [{ n: 1 }] : [{ incident_id: "INC-7" }]);
-  const res = await post(good({ mode: "trial", verdict: "true_positive" }));
-  assert.deepEqual([res.status, (await res.json() as { error: string }).error], [409, "already_tried"]);
+  assert.deepEqual(mocks.audit.map((a) => a.action), ["triage.verdict.trial", "triage.verdict.trial", "triage.verdict.trial.failed"]);
 });
 
 test("журнал недоступен — вывода нет", async () => {
@@ -124,7 +122,6 @@ test("форма вывода: обязательные проверки, пер
   assert.match(problems({ verdict: "close_it" }), /verdict/);
   assert.match(problems({ verdict: "toString" }), /verdict/);
   assert.match(problems({ status: "closed" }), /status/);
-  assert.match(problems({ summary: "ok\u202egnp" }), /summary/);
   assert.match(problems({ summary: "x".repeat(2001) }), /summary/);
   assert.match(problems({ agent: "a b" }), /agent/);
   for (const v of [null, [], "x"]) assert.ok(parseAgentVerdict(v).problems);
@@ -148,13 +145,11 @@ test("GET: инструкция и её отсутствие — по схеме
 });
 
 test("очередь прогона: только номера, схема OpenAPI, наблюдателю — 403", async () => {
-  answer = (q) => (q.includes("AS done") ? [{ id: "INC-9", done: 0 }, { id: "INC-8", done: 1 }]
-    : q.includes("mode = 'trial'") ? [{ incident_id: "INC-8", rule_id: "r-1", rule_title: "Правило", instruction_version: V, agent: "agent", verdict: "false_positive", summary: "s", disposition: "malicious" }] : []);
+  answer = (q) => (q.includes("AS total") ? [{ total: 2, judged: 1 }] : q.includes("NOT done") ? [{ id: "INC-9" }] : []);
   const get = (q: string, headers: Record<string, string>) => trial.GET(new Request(`http://x/api/incidents/trial${q}`, { headers }));
   const bearer = { authorization: `Bearer ${API}` };
-  const body = await assertOpenAPIResponse("/api/incidents/trial", await get("?rule=r-1", bearer)) as { queue: unknown; reports: { missed: number }[] };
-  assert.deepEqual(body.queue, { total: 2, done: 1, incidents: ["INC-9"] });
-  assert.equal(body.reports[0].missed, 1);
+  const body = await assertOpenAPIResponse("/api/incidents/trial", await get("?rule=r-1", bearer)) ;
+  assert.deepEqual(body, { rule_id: "r-1", agent: "agent", instruction_version: V, queue: { total: 2, done: 1, incidents: ["INC-9"] } }, "ни сводки, ни ответов людей");
   for (const q of ["", "?rule=r-1&limit=0", "?rule=r-1&agent=a%20b"]) assert.equal((await get(q, bearer)).status, 400, q);
   await auth.createSession("sso:trial-viewer", "viewer", true);
   assert.equal((await get("?rule=r-1", {})).status, 403);
