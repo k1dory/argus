@@ -17,14 +17,20 @@ System One model, which `quickstart` does not start.
 
 ## Try it
 
-You need Docker with Compose, 8 GB of RAM, and python3. The command tells you if a port it needs is taken.
+You need Docker with Compose, 8 GB of RAM, git, and python3. The command tells you if a port it needs is taken.
 
 ```sh
-git clone https://github.com/k1dory/argus && cd argus
-./scripts/argus quickstart
+# Demo with the simulated attack from the video
+curl -fsSL https://raw.githubusercontent.com/k1dory/argus/main/install.sh | bash -s -- --demo
+
+# Empty ARGUS for your own logs
+curl -fsSL https://raw.githubusercontent.com/k1dory/argus/main/install.sh | bash -s -- --host siem.example.org
 ```
 
-The command pulls prebuilt images (or builds them in a few minutes if there are none for this code or CPU), replays the simulated attack from the video, and prints the URL and password.
+The script downloads the latest release into `./argus`. It does not use sudo or install Docker.
+To start the demo by hand: `git clone https://github.com/k1dory/argus && cd argus && ./scripts/argus quickstart`.
+
+The demo pulls prebuilt images (or builds them in a few minutes if there are none for this code or CPU), replays the simulated attack from the video, and prints the URL and password.
 Incidents show up within a minute.
 
 ## What is different

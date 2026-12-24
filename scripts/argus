@@ -40,6 +40,12 @@ set_var() {
 
 # Язык новой установки: ARGUS_LANG из окружения, иначе язык системы.
 system_lang() { case "${ARGUS_LANG:-${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}}" in ru*) echo ru ;; *) echo en ;; esac; }
+# install_lang — язык этой установки: .env, а до первого запуска — язык системы.
+# Установка без ARGUS_LANG сделана до появления английского — она русская.
+install_lang() {
+  local cur; cur="$(sed -nE 's/^ARGUS_LANG=(ru|en).*/\1/p' .env 2>/dev/null | head -1 || true)"
+  if [ -n "$cur" ]; then echo "$cur"; elif [ -f .env ]; then echo ru; else system_lang; fi
+}
 # say РУССКИЙ АНГЛИЙСКИЙ — сообщение на языке установки ($lang).
 say() { if [ "${lang:-ru}" = en ]; then printf '%s\n' "$2"; else printf '%s\n' "$1"; fi; }
 
@@ -126,7 +132,8 @@ ensure_secret() {
 # целиком: прежний sigma/ заменяется, свои правила держите рядом. SIGMA_VERSION —
 # другой выпуск; его контрольная сумма неизвестна, поэтому нужна SIGMA_SHA256.
 sigma_install() {
-  local set="$1" asset sha="" version="${SIGMA_VERSION:-r2026-07-01}" root tmp n
+  local set="$1" asset sha="" version="${SIGMA_VERSION:-r2026-07-01}" root tmp n lang
+  lang="$(install_lang)"
   case "$set" in
     core)   asset=sigma_core.zip      sha=45ccbd62cbf0d7ccca6f44eaa010f86bb24f082b5411c5e22c71907e7770ee46 ;;
     core+)  asset=sigma_core%2B.zip   sha=188b56f8f4bf69b26c0201b4f192edbe8fef165c38b7ff9a9eafc3fe4f5f72ae ;;
@@ -135,11 +142,11 @@ sigma_install() {
     *) usage ;;
   esac
   if [ -n "${SIGMA_VERSION:-}" ]; then sha="${SIGMA_SHA256:?SIGMA_SHA256 — контрольная сумма архива выпуска $version}"; fi
-  command -v unzip >/dev/null || { echo "rules sigma: нужен unzip" >&2; exit 1; }
+  command -v python3 >/dev/null || { say "rules sigma: нужен python3" "rules sigma: python3 is required" >&2; exit 1; }
   root="$(user_rules_dir)"
-  [ -d "$root" ] || { echo "rules sigma: нет каталога $root" >&2; exit 1; }
+  [ -d "$root" ] || { say "rules sigma: нет каталога $root" "rules sigma: directory $root does not exist" >&2; exit 1; }
   if [ -e "$root/sigma" ] && [ ! -f "$root/sigma/.argus-sigma" ]; then
-    echo "rules sigma: $root/sigma создан не этой командой — переименуйте его" >&2; exit 1
+    say "rules sigma: $root/sigma создан не этой командой — переименуйте его" "rules sigma: $root/sigma was not created by this command; rename it first" >&2; exit 1
   fi
   # Рядом с каталогом правил, а не внутри: движок не увидит недокачанный набор, mv атомарен.
   tmp="$(mktemp -d "$root.sigma.XXXXXX")"
@@ -147,16 +154,19 @@ sigma_install() {
   trap "rm -rf '$tmp'" EXIT
   curl -fsSL --retry 3 -o "$tmp/sigma.zip" "https://github.com/SigmaHQ/sigma/releases/download/$version/$asset"
   if command -v sha256sum >/dev/null; then n="$(sha256sum "$tmp/sigma.zip")"; else n="$(shasum -a 256 "$tmp/sigma.zip")"; fi
-  [ "${n%% *}" = "$sha" ] || { echo "rules sigma: контрольная сумма $asset не совпала" >&2; exit 1; }
+  [ "${n%% *}" = "$sha" ] || { say "rules sigma: контрольная сумма $asset не совпала" "rules sigma: checksum mismatch for $asset" >&2; exit 1; }
   mkdir "$tmp/sigma"
-  unzip -q "$tmp/sigma.zip" '*.yml' -d "$tmp/sigma"
+  # python3, а не unzip: его требует и quickstart, а unzip на чистой Ubuntu нет.
+  python3 -I -c 'import sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as z:
+    z.extractall(sys.argv[2], [n for n in z.namelist() if n.endswith(".yml")])' "$tmp/sigma.zip" "$tmp/sigma"
   n="$(find "$tmp/sigma" -name '*.yml' | wc -l | tr -d ' ')"
-  [ "$n" -gt 0 ] || { echo "rules sigma: в архиве нет правил" >&2; exit 1; }
+  [ "$n" -gt 0 ] || { say "rules sigma: в архиве нет правил" "rules sigma: no rules in the archive" >&2; exit 1; }
   echo "$version $set" >"$tmp/sigma/.argus-sigma"
   chmod -R u=rwX,go=rX "$tmp/sigma"   # движок в контейнере работает не от владельца
   if [ -e "$root/sigma" ]; then mv "$root/sigma" "$tmp/old"; fi
-  mv "$tmp/sigma" "$root/sigma" || { [ ! -e "$tmp/old" ] || mv "$tmp/old" "$root/sigma"; echo "rules sigma: набор не заменён" >&2; exit 1; }
-  echo "rules sigma: $version, набор $set — $n правил в $root/sigma; движок подхватит их сам"
+  mv "$tmp/sigma" "$root/sigma" || { [ ! -e "$tmp/old" ] || mv "$tmp/old" "$root/sigma"; say "rules sigma: набор не заменён" "rules sigma: the rule set was not replaced" >&2; exit 1; }
+  say "rules sigma: $version, набор $set — $n правил в $root/sigma; движок подхватит их сам" "rules sigma: $version, set $set: $n rules in $root/sigma. The engine picks them up on its own"
 }
 
 case "${1:-}" in
@@ -231,9 +241,7 @@ case "${1:-}" in
     if [ "$up" = 1 ]; then make up; fi
     ;;
   quickstart)
-    lang="$(sed -nE 's/^ARGUS_LANG=(ru|en).*/\1/p' .env 2>/dev/null | head -1 || true)"
-    # Демо без ARGUS_LANG поставлено до появления английского — оно русское.
-    if [ -z "$lang" ]; then if [ -f .env ]; then lang=ru; else lang="$(system_lang)"; fi; fi
+    lang="$(install_lang)"
     # Только для демо: боевую установку записанный трафик засорил бы.
     if [ -f .env ] && ! grep -qE '^ARGUS_QUICKSTART=1' .env; then
       say "quickstart: .env уже настроен — это не демо. Запуск: make up или make deploy" "quickstart: .env already belongs to a real installation, not a demo. Start it with make up or make deploy" >&2; exit 1
@@ -323,7 +331,8 @@ case "${1:-}" in
       [ -n "$pass" ] || sleep 1
       i=$((i + 1))
     done
-    pass="${pass:-$(say "тот, что вы задали" "the one you set")}"
+    if [ -n "$pass" ]; then pass="$pass $(say "(при первом входе консоль попросит сменить)" "(the console asks you to change it on first login)")"
+    else pass="$(say "тот, что вы задали" "the one you set")"; fi
     say "
 Готово: https://localhost:8443 (сертификат самоподписанный)
   логин:  admin

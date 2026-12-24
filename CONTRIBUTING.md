@@ -23,19 +23,14 @@ passwords out of issues, pull requests and test fixtures.
    the fragments committed. CI checks this. Keep `.env` and local data out of
    pull requests.
 5. Work on a separate branch and open a pull request against `main`. This
-   applies to people and agents. On the free GitHub plan, the `protect-main`
-   ruleset does not apply while the repository is private, so contributors
-   follow this by agreement. A hook in `.claude/settings.json` guards against
-   accidental pushes to `main` by Claude Code.
+   applies to people and agents.
 
 ## Review
 
-Claude Code automatically reviews pull requests against `main` through
-`.github/workflows/claude-review.yml`. It leaves inline findings marked P1
-(data loss, security or crashes) or P2, plus a summary. Resolve P1 findings
-before merging. Address P2 findings with a fix or an explanation in the
-thread. A push to the pull request branch starts a new review. Draft and fork
-pull requests are excluded from automatic review.
+A maintainer reviews every pull request. For a first-time contributor, a
+maintainer also has to approve the CI run, so checks may not start right away.
+A pull request is merged when CI passes and the review comments are resolved
+with a fix or an explanation in the thread.
 
 ## Local checks
 
@@ -54,7 +49,7 @@ The live ClickHouse tests (`tests/*-ch.test.ts`) run when
 Run `./scripts/argus rules test` to test the rules. After starting a local stack
 with `make up-dev && make demo`, run `./scripts/api-smoke.sh` to check the
 console API contract for agents. CI also builds images and runs
-`./scripts/e2e.sh` on pushes to `main`. That script starts the stack from
+`./scripts/e2e.sh` on every pull request. That script starts the stack from
 scratch, replays events, checks incidents and runs the same smoke test. See
 the testing section in `docs/manual.md` for the test layers. When you change
 an `/api/*` route, update `api/openapi.yaml` as well.
