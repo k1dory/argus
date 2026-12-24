@@ -13,3 +13,21 @@ detection:
 
 analyst:
   profile: on-prem-strict
+  instruction: |
+    Субъект получил в Kubernetes роль cluster-admin.
+    1. Кто выдал роль и кому: человек, конвейер CI или служебная учётка.
+    2. Откуда пришёл запрос и бывал ли этот субъект на этом адресе раньше.
+    3. Есть ли в журнале CI или Git изменение, которое это объясняет, в пределах часа до события.
+    4. Что получатель сделал следом: чтение секретов, запуск подов, новые привязки ролей.
+    Норма: выдачу сделал известный конвейер или администратор, и ей соответствует изменение в CI или Git.
+    Угроза: выдал субъект, который раньше ролями не управлял, или получатель сразу читает секреты.
+    Не нашёл объясняющего изменения — ответь undetermined, если нет признаков угрозы.
+  instruction_en: |
+    A subject was given the cluster-admin role in Kubernetes.
+    1. Who granted the role and to whom: a person, a CI pipeline or a service account.
+    2. Where the request came from and whether this subject has used that address before.
+    3. Whether the CI or Git log has a change that explains it, within the hour before.
+    4. What the recipient did next: reading secrets, starting pods, more role bindings.
+    Normal: a known pipeline or administrator made the grant, and a CI or Git change matches it.
+    Threat: the granter has never managed roles before, or the recipient reads secrets straight away.
+    If no change explains it and there are no signs of a threat, answer undetermined.

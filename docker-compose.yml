@@ -456,6 +456,7 @@ services:
       ARGUS_WEBHOOK_URL: ${ARGUS_WEBHOOK_URL:-}
       ARGUS_WEBHOOK_SECRET: ${ARGUS_WEBHOOK_SECRET:-}
       ARGUS_WEBHOOK_TOKEN: ${ARGUS_WEBHOOK_TOKEN:-}
+      ARGUS_WEBHOOK_ALLOW_HTTP: ${ARGUS_WEBHOOK_ALLOW_HTTP:-}   # true — разрешить http:// (приёмник на той же машине)
       # Почтовая эскалация (argus.analyst.yml → notify.email)
       SMTP_HOST: ${SMTP_HOST:-}
       SMTP_PORT: ${SMTP_PORT:-587}
@@ -552,6 +553,8 @@ services:
       # Bearer-токен для API консоли (MCP-сервер, скрипты): только чтение, ≥32 символов.
       # Пусто — API только по сессии консоли.
       ARGUS_API_TOKEN: ${ARGUS_API_TOKEN:-}
+      # Запись вывода внешнего агента в карточку (больше ничего не открывает). Пусто — выключено.
+      ARGUS_AGENT_TOKEN: ${ARGUS_AGENT_TOKEN:-}
       # SSO через IdP (Authentik/Keycloak): группы IdP → роли консоли на каждом входе
       OIDC_ISSUER: ${OIDC_ISSUER:-}
       OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
@@ -622,6 +625,10 @@ services:
       ARGUS_OTEL_SAMPLING_KEY: ${ARGUS_OTEL_SAMPLING_KEY:-}
       ARGUS_URL: http://web:3000
       ARGUS_API_TOKEN: ${ARGUS_API_TOKEN:-}
+      # submit_verdict: вывод агента в карточку. Пусто — MCP только читает.
+      ARGUS_AGENT_TOKEN: ${ARGUS_AGENT_TOKEN:-}
+      # 1 — прогон инструкций на закрытых инцидентах: ответы людей скрыты (trial_queue).
+      ARGUS_MCP_TRIAL: ${ARGUS_MCP_TRIAL:-}
       # Bearer для клиентов по HTTP — обязателен в режиме -http (иначе сервер не стартует),
       # ≥32 символов и НЕ равен ARGUS_API_TOKEN (разные контуры доверия); allow-list браузерных Origin.
       ARGUS_MCP_HTTP_TOKEN: ${ARGUS_MCP_HTTP_TOKEN:-}

@@ -866,7 +866,7 @@ IP из `[hostname]`) → адрес отправителя. Происхожд�
 ## Вебхуки и подключение агента разбора
 
 ARGUS не знает, какой агент или трекер стоит снаружи. Любой раннер — Claude Code,
-Codex, n8n, cron-скрипт — подключается через два нейтральных контракта:
+Codex, n8n, cron-скрипт — подключается через три нейтральных контракта:
 
 1. **Выход: подписанный вебхук.** Движок отправляет `incident.created` (новый инцидент)
    и `incident.escalated` (аналитик перевёл инцидент в «Эскалирован») во все цели
@@ -880,7 +880,7 @@ Codex, n8n, cron-скрипт — подключается через два н�
    rule_id, rule_title, tags, actor, node, sources, event_count, first_ts, last_ts, created_at,
    pii, url, chain?}}`. Субъект, узел и источники пишет атакующий (логин, hostname, User-Agent):
    они уходят как есть в структурированном JSON, приёмник сам отвечает за экранирование.
-   Адрес — только `https`; `http` — с `allow_http: true`. Редиректы не выполняются. Ответы 5xx,
+   Адрес — только `https`; `http` — с `ARGUS_WEBHOOK_ALLOW_HTTP=true`. Редиректы не выполняются. Ответы 5xx,
    408, 429 и сетевые ошибки повторяются (8 попыток, пауза от 2 с с удвоением и джиттером,
    максимум 5 мин), прочие 4xx — окончательный отказ. Очередь — 1000 событий, сверх неё событие
    отбрасывается с метрикой `dropped`. Дедуп по ключу `инцидент|событие` в
@@ -890,13 +890,102 @@ Codex, n8n, cron-скрипт — подключается через два н�
    `GET /api/sources`) с bearer `ARGUS_API_TOKEN` или через `argus-mcp`. Для агента с облачной
    моделью — `argus-mcp` в профиле `triage` (отдельный `ARGUS_MCP_TRIAGE_TOKEN` или
    `ARGUS_MCP_PROFILE=triage`): редакция до модели, псевдонимы, только точные фильтры
-   (раздел «Поиск и MCP для агентов» ниже). Итог разбора агент возвращает туда, откуда пришла задача (трекер,
-   чат); статус инцидента меняет аналитик в консоли.
+   (раздел «Поиск и MCP для агентов» ниже).
 
-Прежний обратный канал — сессии разбора `/api/triage/*` и вердикт агента в карточке —
-удалён: маршруты отвечают 404, `ARGUS_TRIAGE_ISSUER_TOKEN` не используется. Таблицы
-`triage_*` и `agent_verdicts` с накопленными данными остаются; по `agent_verdicts`
-по-прежнему считаются метрики согласия (`/rules/agreement`).
+3. **Возврат: вывод агента в карточку.** `submit_verdict` в `argus-mcp` или
+   `POST /api/incidents/INC-12/triage` с bearer `ARGUS_AGENT_TOKEN` (отдельный токен, кроме
+   вывода ничего не открывает; `argus init` создаёт его в новых установках, пусто — запись
+   выключена). Вывод виден в карточке как подсказка, статус меняет только человек.
+
+### Инструкции к правилам
+
+Как разбирать срабатывание, пишется в самом правиле обычным текстом:
+
+```yaml
+analyst:
+  profile: on-prem-strict
+  instruction: |
+    1. Проверь, был ли с этого адреса успешный вход в течение часа.
+    Норма: свой мониторинг со старым паролем, один и тот же логин.
+    Угроза: успешный вход после подбора.
+  instruction_en: |   # для ARGUS_LANG=en, необязательно
+    ...
+```
+
+До 8 КБ. Инструкцию видит человек в карточке и читает агент (`get_instruction`,
+`GET /api/incidents/{id}/triage`). Версия — хеш текста: вывод по устаревшей версии консоль
+отклоняет (409 `instruction_changed`). Инструкции есть у `lsass-access`, `lateral-smb`,
+`rbac-escalation`, `dns-tunnel` и `host-ssh-bruteforce`. В файле формата Sigma блока `analyst` нет,
+поэтому инструкцию можно задать только в правиле ARGUS.
+
+Порядок работы агента: вебхук → `get_instruction` → `get_incident`, `get_log`, `get_actor`,
+поиск → `submit_verdict`. Встроенная модель (`ARGUS_ANALYST_PROFILE`) журнал не
+запрашивает и инструкций не использует.
+
+### Проверка инструкции на прошлых инцидентах
+
+Прежде чем доверять инструкции, прогоните её на инцидентах, которые уже закрыли люди:
+
+```sh
+claude mcp add argus-trial -e ARGUS_URL=https://localhost:8443 -e ARGUS_INSECURE_TLS=1 \
+  -e ARGUS_API_TOKEN=... -e ARGUS_AGENT_TOKEN=... -e ARGUS_MCP_TRIAL=1 -- ./bin/argus-mcp
+claude -p "Возьми trial_queue для правила a41c-auth-031 и разбери каждый инцидент по инструкции" \
+  --allowedTools "mcp__argus-trial"
+```
+
+С `ARGUS_MCP_TRIAL=1` сервер MCP убирает из ответов статус, владельца, заметку, историю,
+комментарии, анализ модели и похожие инциденты. Это честно, только если у агента нет другого
+доступа к ARGUS: не давайте ему рядом обычный `argus-mcp` и `ARGUS_API_TOKEN`. У агента одна попытка
+на инцидент и версию инструкции; изменили текст — очередь начинается заново.
+
+Результат — на странице `/rules/agreement` и в `GET /api/incidents/trial?rule=…`: совпадения с
+людьми, **пропущенные угрозы** (человек признал атаку, агент нет), лишние тревоги и список
+расхождений. Если человек при закрытии уже видел вывод агента, совпадение может быть завышено.
+Автоматического закрытия по выводу агента нет.
+
+### Отчёт об атаке и постмортем: скилл `argus-incident`
+
+Скилл для Claude Code и других агентов, понимающих `SKILL.md`: агент разбирает инцидент через
+`argus-mcp` и собирает `incident.html` (путь атаки, шаги с записями журнала, проверки) и
+`postmortem.md`.
+
+```sh
+cp -r skills/argus-incident ~/.claude/skills/
+claude "Разбери INC-12: отчёт по атаке и постмортем"
+```
+
+Факты агент пишет в `report.json`, оба документа собирает `render.py` (только `python3`, без
+зависимостей): строки из журналов экранируются, шаг без записи журнала нельзя пометить
+подтверждённым. HTML — один файл, ничего не загружает из сети. Это черновик: проверяет его человек.
+
+### Страница «MCP» и приёмник вебхука
+
+Страница `/mcp` консоли показывает, отвечает ли `argus-mcp`, задан ли токен агента и доходят ли
+вебхуки, и даёт готовые команды для Claude Code, Codex и Cursor. Значений токенов на ней нет.
+
+Готовый приёмник — `webhook.py` в каталоге скилла: проверяет `X-Argus-Signature`, отбрасывает
+повторы по `delivery_id` и запускает команду, подставив вместо `{id}` номер инцидента. Остальное из
+тела в команду не попадает. Инциденты идут по одному; очередь — в памяти, при перезапуске теряется.
+
+```sh
+mkdir -p ~/argus-agent && cd ~/argus-agent
+export ARGUS_WEBHOOK_SECRET=...      # тот же, что в .env ARGUS
+python3 ~/.claude/skills/argus-incident/webhook.py --listen 0.0.0.0:8787 --cert /etc/argus-agent/agent.crt \
+  --key /etc/argus-agent/agent.key -- \
+  claude -p "Разбери {id} скиллом argus-incident и запиши вывод" \
+  --permission-mode dontAsk --tools "Skill,Read,Write,Edit" \
+  --allowedTools "mcp__argus,Skill,Edit(/argus-reports/**)"
+```
+
+Агент без присмотра читает журнал, куда пишет и атакующий, поэтому права в команде узкие: запись
+только в `argus-reports/`, чтение только в каталоге запуска, командной строки нет. Ключ TLS и другие
+секреты держите вне этого каталога: агент может их прочитать. Отчёт из `report.json` агента собирает сам приёмник.
+Не добавляйте `Bash(python3:*)`: это выполнение любого кода. Запускайте приёмник отдельным пользователем без своих ключей и файлов, порт
+откройте только серверу ARGUS. Неудачный запуск агента не повторяется, он виден в выводе приёмника.
+
+Приёмник на одной машине с ARGUS может работать по http: `ARGUS_WEBHOOK_ALLOW_HTTP=true` и адрес
+машины, видимый из контейнера (`http://host.docker.internal:8787/` в Docker Desktop, адрес шлюза
+сети Docker в Linux — его же укажите в `--listen`).
 
 Минимальный приёмник на `curl`:
 
@@ -977,14 +1066,15 @@ docker compose exec clickhouse clickhouse-client --query "ALTER TABLE argus.wazu
 консоль предложит сузить интервал, добавьте `source:`/`node:` или выберите меньший диапазон.
 
 MCP-сервер `mcp/` отдаёт агентам (Claude Code, Cursor) инструменты `search_alerts`,
-`search_events`, `get_log`, `list_incidents`, `get_incident`, `sources_health` и ресурс
+`search_events`, `get_log`, `list_incidents`, `get_incident`, `get_actor`, `sources_health`,
+`get_instruction` (и `submit_verdict` при заданном `ARGUS_AGENT_TOKEN`) и ресурс
 `argus://search-syntax`. Это мост к API консоли по bearer-токену `ARGUS_API_TOKEN`
 (`.env`, только чтение, ≥32 символов). Локально:
 
 ```sh
 make mcp                                   # → bin/argus-mcp
 ARGUS_URL=https://localhost:8443 ARGUS_INSECURE_TLS=1 ARGUS_API_TOKEN=... bin/argus-mcp   # stdio
-docker compose --profile mcp up -d mcp     # Streamable HTTP на 127.0.0.1:18095
+APP_VERSION=$(cat VERSION) docker compose --profile mcp up -d mcp     # Streamable HTTP на 127.0.0.1:18095
 ```
 
 По HTTP сервер требует `Authorization: Bearer <ARGUS_MCP_HTTP_TOKEN>` — отдельный токен

@@ -930,6 +930,9 @@ export type EngineRule = {
   Tags: string[];
   Threshold: boolean;
   Profile: string;
+  /** Инструкция к разбору (analyst.instruction) и её версия; у прежнего движка полей нет. */
+  Instruction?: string;
+  InstructionVersion?: string;
 };
 
 /** Заголовки запросов к движку: все ручки, кроме /healthz, требуют X-Argus-Token;
@@ -940,12 +943,12 @@ const engineAuth = (): Record<string, string> => ({
 });
 const engineHeaders = (): Record<string, string> => ({ "Content-Type": "application/json", ...engineAuth() });
 
-export async function engineRules(): Promise<{ rules: EngineRule[]; health: Record<string, unknown> | null; error: string | null }> {
+export async function engineRules(timeoutMs = ENGINE_TIMEOUT_MS): Promise<{ rules: EngineRule[]; health: Record<string, unknown> | null; error: string | null }> {
   const base = engineBase();
   try {
     const [r, h] = await Promise.all([
-      fetch(base + "/rules", { cache: "no-store", headers: engineAuth(), signal: AbortSignal.timeout(ENGINE_TIMEOUT_MS) }),
-      fetch(base + "/healthz", { cache: "no-store", signal: AbortSignal.timeout(ENGINE_TIMEOUT_MS) }),
+      fetch(base + "/rules", { cache: "no-store", headers: engineAuth(), signal: AbortSignal.timeout(timeoutMs) }),
+      fetch(base + "/healthz", { cache: "no-store", signal: AbortSignal.timeout(timeoutMs) }),
     ]);
     if (!r.ok) throw new Error(`engine ${r.status}`);
     return { rules: (await r.json()) as EngineRule[], health: h.ok ? await h.json() : null, error: null };

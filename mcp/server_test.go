@@ -64,7 +64,7 @@ func newRecordingSession(t *testing.T, profileName string) (*session, *recording
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := newServer(&client{base: srv.URL, token: "api-token", http: srv.Client()}, ps)
+	server := newServer(&client{base: srv.URL, token: "api-token", http: srv.Client()}, ps, triageOptions{})
 	st, ct := mcp.NewInMemoryTransports()
 	ctx := context.Background()
 	ss, err := server.Connect(ctx, st, nil)
@@ -217,13 +217,14 @@ func TestNewServerToolsAndResource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]bool{"search_alerts": true, "search_events": true, "get_log": true, "list_incidents": true, "get_incident": true, "sources_health": true, "get_actor": true}
+	want := map[string]bool{"search_alerts": true, "search_events": true, "get_log": true, "list_incidents": true, "get_incident": true, "sources_health": true, "get_actor": true, "get_instruction": true}
 	for _, tool := range tools.Tools {
 		if !want[tool.Name] {
 			t.Errorf("лишний инструмент %q", tool.Name)
 		}
 		delete(want, tool.Name)
-		if !strings.Contains(tool.Description, untrustedNotice) {
+		// get_instruction отдаёт указания владельца, а не данные журнала.
+		if tool.Name != "get_instruction" && !strings.Contains(tool.Description, untrustedNotice) {
 			t.Errorf("%s: описание без предупреждения о недоверенном вводе", tool.Name)
 		}
 	}

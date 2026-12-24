@@ -20,3 +20,19 @@ detection:
 
 analyst:
   profile: on-prem-strict
+  instruction: |
+    С одного адреса много неудачных входов по SSH.
+    1. Есть ли с этого адреса успешный вход во время подбора или в течение часа после. Это главный вопрос.
+    2. Адрес внешний или внутренний. Внутренний — выясни, чья это машина и что на ней запускалось.
+    3. Какие логины пробовали: много разных или один существующий.
+    Ложное срабатывание: свой скрипт или мониторинг со старым паролем, один и тот же логин через равные промежутки.
+    Угроза: был успешный вход после подбора, или подбирает внутренний узел без объяснения.
+    Внешний подбор без успешного входа — тоже true_positive: атака настоящая, но цели не достигла. Так и напиши.
+  instruction_en: |
+    Many failed SSH logons from one address.
+    1. Is there a successful logon from this address during the attempts or within an hour after. This is the main question.
+    2. Is the address external or internal. If internal, find out whose machine it is and what was running on it.
+    3. Which logins were tried: many different ones or a single existing one.
+    False positive: your own script or monitoring with an old password, the same login at even intervals.
+    Threat: a successful logon after the attempts, or an internal host guessing with no explanation.
+    External guessing without a successful logon is still true_positive: the attack is real but did not get in. Say so.

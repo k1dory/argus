@@ -818,6 +818,24 @@ export async function apiGuard(req: Request, kind: keyof typeof API_RATE = "defa
   return { session };
 }
 
+/** Вход для записи вывода агента: только bearer ARGUS_AGENT_TOKEN. Токен отдельный и
+ *  открывает одну операцию — ARGUS_API_TOKEN остаётся токеном чтения. Совпал с ним —
+ *  запись выключена: иначе каждый читатель получил бы право писать выводы. */
+export function agentGuard(req: Request): Response | null {
+  const configured = process.env.ARGUS_AGENT_TOKEN ?? "";
+  const headers = { "Cache-Control": "no-store" };
+  if (!configured || configured.length < API_TOKEN_MIN_LENGTH || bearerTokenValid(configured, process.env.ARGUS_API_TOKEN)) {
+    return Response.json({ error: "agent_disabled", detail: tr("запись выводов выключена: задайте ARGUS_AGENT_TOKEN (от 32 символов, не равный ARGUS_API_TOKEN)") }, { status: 403, headers });
+  }
+  const auth = req.headers.get("authorization") ?? "";
+  if (!auth.startsWith("Bearer ") || !bearerTokenValid(auth.slice(7).trim(), configured)) {
+    return Response.json({ error: "unauthorized", detail: tr("нужен bearer ARGUS_AGENT_TOKEN") }, { status: 401, headers });
+  }
+  const rl = rateLimit("agent-verdict", API_RATE.default);
+  if (!rl.ok) return Response.json({ error: "rate_limited", detail: tr("слишком много запросов") }, { status: 429, headers: { ...headers, "Retry-After": String(rl.retryAfterSec) } });
+  return null;
+}
+
 export async function isAuthenticated(): Promise<boolean> {
   return (await getSession()) !== null;
 }

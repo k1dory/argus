@@ -37,7 +37,8 @@ Incidents show up within a minute.
   that run on recorded events.
 - **Person timeline.** Everything one person did in a period, across all of their accounts.
 - **Ready for AI agents.** Incident analysis by a local model with personal data redacted, an MCP
-  server, and signed webhooks for your own agent.
+  server, and signed webhooks for your own agent. The [`argus-incident`](skills/argus-incident/SKILL.md)
+  skill turns an incident into an HTML attack report and a Markdown postmortem.
 - **Self-contained.** No telemetry and no required cloud. Images are signed with cosign, and a
   release with a HIGH or CRITICAL vulnerability does not ship.
 
@@ -45,7 +46,7 @@ Incidents show up within a minute.
 
 ## Let an AI agent investigate
 
-The MCP server gives an agent read-only access to incidents, events, and person timelines.
+The MCP server lets an agent read incidents, events, and person timelines, and attach its verdict to an incident. It cannot close incidents.
 Start it next to the demo:
 
 ```sh

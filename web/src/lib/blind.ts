@@ -17,12 +17,10 @@ export function hideVerdicts(inc: { incident_id: string; status: string }): bool
   return inc.status !== "closed" && inc.status !== "false_positive" && isBlindIncident(inc.incident_id);
 }
 
-/** Копии вердикта агента вне самого вердикта: прежний разбор агентом
- *  (/api/triage/verdicts, удалён) клал его Markdown в комментарий от agent:<имя>,
- *  а категорию и уверенность — в аудит triage.verdict*. Новых таких записей нет,
- *  но старые остаются в базе, и метрики согласия (blind-metrics) по-прежнему
- *  считаются по ним: пока hideVerdicts, их нельзя отдавать ни в JSON, ни в
- *  Markdown, ни в props страницы. */
+/** Копии вердикта агента вне самого вердикта: категория и уверенность — в аудите
+ *  triage.verdict* (его пишет и POST /api/incidents/{id}/triage), Markdown прежнего
+ *  разбора через сессии — в комментарии от agent:<имя>. Пока hideVerdicts, их нельзя
+ *  отдавать ни в JSON, ни в Markdown, ни в props страницы. */
 export function blindComments<T extends { author: string }>(comments: T[]): T[] {
   return comments.filter((c) => !c.author.startsWith("agent:"));
 }

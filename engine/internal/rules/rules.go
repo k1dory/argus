@@ -3,6 +3,8 @@
 package rules
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"github.com/devitex-soft/argus/engine/internal/i18n"
@@ -48,6 +50,37 @@ func (t *Threshold) KindResolved() string {
 type Analyst struct {
 	Profile string   `yaml:"profile"`
 	Redact  []string `yaml:"redact"`
+	// Instruction — как разбирать срабатывание, обычным текстом: что проверить, когда
+	// это норма, когда эскалировать. Её читает внешний агент (argus-mcp, get_instruction)
+	// и человек в карточке; на детект она не влияет.
+	Instruction   string `yaml:"instruction"`
+	InstructionEN string `yaml:"instruction_en"` // для установки с ARGUS_LANG=en
+}
+
+// MaxInstruction — потолок инструкции, байт: агент читает её целиком на каждый разбор.
+const MaxInstruction = 8 << 10
+
+// InstructionVersion — версия инструкции по содержимому: вывод агента и прогон на
+// прошлых инцидентах привязаны к тексту, по которому сделаны. Пусто — инструкции нет.
+func (a Analyst) InstructionVersion() string {
+	if a.Instruction == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(a.Instruction))
+	return hex.EncodeToString(sum[:6])
+}
+
+func (a *Analyst) resolveInstruction() error {
+	for name, s := range map[string]*string{"instruction": &a.Instruction, "instruction_en": &a.InstructionEN} {
+		*s = strings.TrimSpace(*s)
+		if len(*s) > MaxInstruction {
+			return fmt.Errorf("analyst.%s: %d байт, не больше %d", name, len(*s), MaxInstruction)
+		}
+	}
+	if i18n.English() && a.InstructionEN != "" {
+		a.Instruction = a.InstructionEN
+	}
+	return nil
 }
 
 type Rule struct {
@@ -739,6 +772,9 @@ func LoadFile(path string) (*Rule, error) {
 	r.TitleBase = r.Title
 	if i18n.English() && r.TitleEN != "" {
 		r.Title = r.TitleEN
+	}
+	if err := r.Analyst.resolveInstruction(); err != nil {
+		return nil, err
 	}
 	if r.ID == "" || r.Title == "" {
 		return nil, fmt.Errorf("нужны id и title")

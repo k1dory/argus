@@ -428,7 +428,10 @@ source_class, узлы, адреса, инциденты), logins, hosts, networ
 // newServer — инструменты и ресурсы MCP. Каждый ответ консоли проходит
 // редакцию профиля вызова (profile.render): секреты и канарейки — всегда,
 // форма полей и псевдонимы — в triage.
-func newServer(c *client, ps *profiles) *mcp.Server {
+func newServer(c *client, ps *profiles, o triageOptions) *mcp.Server {
+	for _, p := range ps.byName {
+		p.trial = o.trial
+	}
 	server := mcp.NewServer(&mcp.Implementation{Name: "argus-siem", Version: version}, nil)
 	mcp.AddTool(server, &mcp.Tool{Name: "search_alerts", Description: "Поиск по алертам Wazuh (аналог Discover): точные фильтры (node, src_ip, rule_id, domain, hash) или строка запроса, диапазон, страница. Возвращает строки, гистограмму по времени и фасеты (агенты, правила, группы, srcip). " + untrustedNotice}, searchTool(c, ps, "alerts"))
 	mcp.AddTool(server, &mcp.Tool{Name: "search_events", Description: "Поиск по событиям единой схемы всех источников (NGFW, EDR, k8s, CI/CD, syslog, Wazuh): точные фильтры actor, node, src_ip, dst_ip, action, source, domain, hash или строка запроса. " + untrustedNotice}, searchTool(c, ps, "events"))
@@ -440,6 +443,9 @@ func newServer(c *client, ps *profiles) *mcp.Server {
 			// посимвольный оракул по нередактированным полям — только INC-N.
 			if p.triage() && in.Query != "" && !incidentIDRe.MatchString(strings.TrimSpace(in.Query)) {
 				return p.toolError(errors.New("профиль triage: q в list_incidents — только идентификатор INC-N"))
+			}
+			if p.trial && in.Status != "" {
+				return p.toolError(errors.New("режим прогона: статус инцидентов скрыт, фильтр status недоступен"))
 			}
 			q := url.Values{}
 			for k, v := range map[string]string{"status": in.Status, "level": in.Level, "q": in.Query} {
@@ -454,20 +460,20 @@ func newServer(c *client, ps *profiles) *mcp.Server {
 			if err != nil {
 				return p.toolError(err)
 			}
-			return p.render(body, incidentsShape, false)
+			return p.renderIncidents(body, incidentsShape, trialIncidentsShape)
 		})
 	mcp.AddTool(server, &mcp.Tool{Name: "get_incident", Description: "Карточка инцидента: правило, цепочка событий, обогащение, вердикт аналитика, история статусов, действия оператора. " + untrustedNotice},
 		func(ctx context.Context, req *mcp.CallToolRequest, in incidentIn) (*mcp.CallToolResult, any, error) {
 			p := ps.of(req)
-			id := strings.ToUpper(strings.TrimSpace(in.ID))
-			if !strings.HasPrefix(id, "INC-") {
-				id = "INC-" + id
-			}
-			body, err := c.get(ctx, "/api/incidents/"+url.PathEscape(id), nil)
+			id, err := incidentID(in.ID)
 			if err != nil {
 				return p.toolError(err)
 			}
-			return p.render(body, cardShape, false)
+			body, err := c.get(ctx, "/api/incidents/"+id, nil)
+			if err != nil {
+				return p.toolError(err)
+			}
+			return p.renderIncidents(body, cardShape, trialCardShape)
 		})
 	mcp.AddTool(server, &mcp.Tool{Name: "sources_health", Description: "Живость источников: коллекторы, последний heartbeat, EPS за минуту, дропы. " + untrustedNotice},
 		func(ctx context.Context, req *mcp.CallToolRequest, _ emptyIn) (*mcp.CallToolResult, any, error) {
@@ -479,6 +485,7 @@ func newServer(c *client, ps *profiles) *mcp.Server {
 			return p.render(body, redact.Shape{"sources": redact.Shape{redact.Any: redact.Leaf}, "checked_at": redact.Leaf}, false)
 		})
 	mcp.AddTool(server, &mcp.Tool{Name: "get_actor", Description: "Паспорт субъекта: по алиасу (логин, email, IP, uid, узел — значение из события или псевдоним subj-…) или person_id — кто это с учётом времени действия алиасов, и что он делал за период: входы, узлы и сеансы, сеть, приложения, изменения, инциденты, таймлайн. Не привязан / неоднозначно — обычный ответ со status. " + untrustedNotice}, actorTool(c, ps, time.Now))
+	addTriageTools(server, c, ps, o)
 	server.AddResource(&mcp.Resource{URI: "argus://search-syntax", Name: "Синтаксис поиска ARGUS", MIMEType: "text/markdown", Description: "Поля индексов alerts/events, операторы строки запроса, лента get_log, паспорт субъекта get_actor"},
 		func(_ context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
 			return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{{URI: req.Params.URI, MIMEType: "text/markdown", Text: searchSyntax + actorSyntax}}}, nil
@@ -508,7 +515,11 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	server := newServer(c, ps)
+	o, err := triageOptionsFrom(os.Getenv("ARGUS_AGENT_TOKEN"), os.Getenv("ARGUS_MCP_TRIAL"), token)
+	if err != nil {
+		log.Fatal(err)
+	}
+	server := newServer(c, ps, o)
 
 	ctx := context.Background()
 	// Трассировка — только при заданном OTEL_EXPORTER_OTLP_ENDPOINT (журнал — stderr,

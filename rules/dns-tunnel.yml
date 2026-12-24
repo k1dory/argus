@@ -27,3 +27,19 @@ detection:
 
 analyst:
   profile: on-prem-strict
+  instruction: |
+    С одного адреса ушло много крупных DNS-запросов: возможен вывод данных через DNS.
+    1. Чей это адрес и какой процесс или служба на узле делает запросы.
+    2. Посмотри имена: длинные случайные поддомены одного домена похожи на туннель, разные известные домены — нет.
+    3. Проверь, обращались ли к этому домену другие узлы и бывал ли он раньше.
+    4. Посмотри, что было на узле за час до этого: чтение секретов, архивы, новый вход.
+    Норма: почтовый фильтр, антивирус или CDN с известным доменом, те же запросы идут с других узлов.
+    Угроза: домен новый, запросы идут с одного узла, поддомены случайные.
+  instruction_en: |
+    One address sent many large DNS queries: data may be leaving over DNS.
+    1. Whose address it is and which process or service on the host makes the queries.
+    2. Look at the names: long random subdomains of one domain look like a tunnel, a mix of well-known domains does not.
+    3. Check whether other hosts query this domain and whether it has been seen before.
+    4. Look at the hour before on the host: secret reads, archives, a new logon.
+    Normal: a mail filter, antivirus or CDN with a known domain, and other hosts send the same queries.
+    Threat: the domain is new, only one host queries it, and the subdomains are random.

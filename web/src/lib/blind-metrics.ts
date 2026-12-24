@@ -5,7 +5,7 @@ import "server-only";
 // инциденты: последняя закрывающая метка человека попадает в окно, и сейчас
 // инцидент closed / false_positive в incidents_current. Вердикт агента — вердикт
 // последней сессии разбора, начатой не позже этой метки (одна сессия — один вердикт;
-// agent_verdicts — накопленные вердикты прежнего разбора агентом). Ответы DevOps (правила ops.*, без disposition) входят в число ответов
+// agent_verdicts, только mode = 'live': прогоны на прошлых инцидентах сюда не входят). Ответы DevOps (правила ops.*, без disposition) входят в число ответов
 // и в долю ложных (статус false_positive), в согласие с агентом — нет. Запрос
 // уходит без настроек, даже без умолчания консоли (max_execution_time: null), и
 // исполним от argus_ro: его политики argus_ro_blind скрывают только незавершённые
@@ -47,7 +47,7 @@ export const AGREEMENT_SQL = `WITH
            min(created_at) AS session_created,
            argMin(verdict, ${AGENT_VERDICT_SESSION_ORDER}) AS session_verdict
     FROM agent_verdicts
-    WHERE incident_id IN (SELECT incident_id FROM closes)
+    WHERE incident_id IN (SELECT incident_id FROM closes) AND mode = 'live'
     GROUP BY incident_id, session_id
   ),
   verdicts AS (

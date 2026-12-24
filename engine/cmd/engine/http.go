@@ -111,6 +111,8 @@ func (e *engine) handler() http.Handler {
 			AutoClose              string
 			Respond                bool
 			MinEvents              int
+			Instruction            string
+			InstructionVersion     string
 		}
 		out := []item{}
 		for _, r := range e.current() {
@@ -118,7 +120,8 @@ func (e *engine) handler() http.Handler {
 			if r.UsesThreshold() {
 				kind = r.Detection.Threshold.KindResolved()
 			}
-			it := item{ID: r.ID, Title: r.Title, Level: r.Level, File: r.File, Tags: r.Tags, Threshold: r.UsesThreshold(), Kind: kind, Profile: r.Analyst.Profile, AutoClose: r.AutoClose}
+			it := item{ID: r.ID, Title: r.Title, Level: r.Level, File: r.File, Tags: r.Tags, Threshold: r.UsesThreshold(), Kind: kind, Profile: r.Analyst.Profile, AutoClose: r.AutoClose,
+				Instruction: r.Analyst.Instruction, InstructionVersion: r.Analyst.InstructionVersion()}
 			if r.Respond != nil {
 				it.Respond, it.MinEvents = true, r.RespondMinEvents()
 			}

@@ -205,8 +205,8 @@ if [ -n "${CLICKHOUSE_RO_PASSWORD:-}" ]; then
         echo "reinterpretAsUInt16(reverse(substring(SHA256($1), 1, 2))) % 100 >= 25
           OR $1 IN (SELECT incident_id FROM argus.incidents_current WHERE status IN ('closed', 'false_positive'))"
     }
-    # agent_verdicts, комментарии agent:* и аудит triage.verdict* — накопленные данные
-    # прежнего разбора агентом: новых нет, старые скрываются так же.
+    # agent_verdicts и аудит triage.verdict* — выводы внешнего агента; комментарии
+    # agent:* остались от прежнего разбора через сессии и скрываются так же.
     ch --query "CREATE ROW POLICY OR REPLACE argus_ro_blind ON argus.incident_verdicts FOR SELECT USING $(disclosed incident_id) TO argus_ro"
     ch --query "CREATE ROW POLICY OR REPLACE argus_ro_blind ON argus.agent_verdicts FOR SELECT USING $(disclosed incident_id) TO argus_ro"
     ch --query "CREATE ROW POLICY OR REPLACE argus_ro_blind ON argus.incident_comments FOR SELECT USING NOT startsWith(author, 'agent:') OR $(disclosed incident_id) TO argus_ro"
@@ -219,8 +219,9 @@ fi
 # system.parts (пять колонок) — проверка, что проекция p_source_last есть во всех
 # непустых партах events, прежде чем /api/sources её читает (web/src/lib/argus-queries.ts,
 # SOURCE_LAST_READY); без права запрос падал с 497 и источники отвечали 503.
-# INSERT в triage_session_revocations, triage_verdicts, triage_verdict_claims(_v2) и
-# agent_verdicts консоли не выдаётся: прежний разбор агентом (/api/triage/*) удалён.
+# agent_verdicts — вывод внешнего агента (POST /api/incidents/{id}/triage). INSERT в
+# triage_session_revocations, triage_verdicts и triage_verdict_claims(_v2) консоли не
+# выдаётся: прежний разбор через сессии (/api/triage/*) удалён.
 # На существующих установках грант снимает REVOKE ALL в mkuser при следующем прогоне;
 # чтение (метрики согласия, слепая выборка) остаётся через SELECT ON argus.*.
 mkuser argus_console "${CLICKHOUSE_CONSOLE_PASSWORD:-}" \
@@ -231,7 +232,7 @@ mkuser argus_console "${CLICKHOUSE_CONSOLE_PASSWORD:-}" \
     "INSERT ON argus.console_rule_mutes" \
     "INSERT ON argus.rule_exceptions" "INSERT ON argus.console_audit" \
     "INSERT ON argus.console_dashboards" "INSERT ON argus.console_settings" \
-    "INSERT ON argus.incident_comments" \
+    "INSERT ON argus.incident_comments" "INSERT ON argus.agent_verdicts" \
     "INSERT ON argus.identities" "INSERT ON argus.identity_aliases" \
     "SELECT(database, table, active, rows, projections) ON system.parts"
 

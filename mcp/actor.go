@@ -165,6 +165,6 @@ func actorTool(c *client, ps *profiles, now func() time.Time) func(context.Conte
 		if err != nil {
 			return p.toolError(err, known...)
 		}
-		return p.render(body, actorShape, false, known...)
+		return p.renderIncidents(body, actorShape, trialActorShape, known...)
 	}
 }
