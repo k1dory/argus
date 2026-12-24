@@ -1,5 +1,7 @@
 # Правила Sigma
 
+[English version](sigma.en.md)
+
 ARGUS исполняет правила [Sigma](https://sigmahq.io) как есть. Файл с `logsource` в `rules.d/`
 загружается вместе с правилами ARGUS: инциденты, исключения, уведомления и вебхуки общие.
 

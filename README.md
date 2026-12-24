@@ -1,6 +1,6 @@
 # ARGUS
 
-[Русский](README.ru.md) · [Changelog](CHANGELOG.md)
+[Русский](README.ru.md) · [Sigma rules](docs/sigma.en.md) · [Changelog](CHANGELOG.md)
 
 **A SIEM that fits on a single VM.** It collects logs from servers, Windows, firewalls, Kubernetes
 and CI into ClickHouse, detects attacks and outages with rules kept in git, and tracks each
