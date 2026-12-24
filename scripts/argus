@@ -406,7 +406,14 @@ PY
   status)
     # ClickHouse наружу не публикуется (сеть data — internal): его состояние — из compose ps.
     docker compose ps --format 'table {{.Service}}\t{{.Status}}' 2>/dev/null || true
-    for u in "http://localhost:8088/healthz" "http://localhost:8090/healthz" "http://localhost:8080/healthz" "https://localhost:8443/api/version"; do
+    urls=("http://localhost:8088/healthz" "http://localhost:8090/healthz")
+    # policyd (:8080) запускается только с профилем wazuh. Переменная окружения важнее .env, как у compose.
+    if [ -n "${COMPOSE_PROFILES+x}" ]; then profiles="$COMPOSE_PROFILES"
+    elif [ -f .env ]; then profiles="$(current_profiles)"
+    else profiles=""; fi
+    case ",${profiles//[[:space:]]/}," in *,wazuh,*) urls+=("http://localhost:8080/healthz") ;; esac
+    urls+=("https://localhost:8443/api/version")
+    for u in "${urls[@]}"; do
       printf '%-40s ' "$u"; curl -ksS --max-time 3 "$u" || echo "DOWN"; echo
     done
     ;;
