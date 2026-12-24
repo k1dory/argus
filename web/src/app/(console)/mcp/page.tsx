@@ -131,7 +131,7 @@ export default async function McpPage() {
         <div className="space-y-4">
           <p className={TEXT}>{tr("Вебхук — это запрос, который ARGUS сам отправляет на ваш адрес, когда появился инцидент. В комплекте скилла есть готовый приёмник: он проверяет подпись, запускает агента с номером инцидента и собирает отчёт в ~/argus-agent/argus-reports.")}</p>
           <p className={TEXT}>{tr("На машине агента введите общий секрет (от 32 символов, например из openssl rand -hex 32) и запустите приёмник:")}</p>
-          <CodeBlock label={tr("Запуск приёмника")} code={`mkdir -p ~/argus-agent && cd ~/argus-agent\nread -rs ARGUS_WEBHOOK_SECRET && export ARGUS_WEBHOOK_SECRET\npython3 ~/.claude/skills/argus-incident/webhook.py --listen 0.0.0.0:8787 \\\n  --cert agent.crt --key agent.key -- \\\n  claude -p ${tr("\"Разбери {id} скиллом argus-incident и запиши вывод\"")} \\\n  --permission-mode dontAsk --tools "Skill,Read,Write,Edit" \\\n  --allowedTools "mcp__argus,Skill,Edit(/argus-reports/**)"`} />
+          <CodeBlock label={tr("Запуск приёмника")} code={`mkdir -p ~/argus-agent && cd ~/argus-agent\nread -rs ARGUS_WEBHOOK_SECRET && export ARGUS_WEBHOOK_SECRET\npython3 ~/.claude/skills/argus-incident/webhook.py --listen 0.0.0.0:8787 \\\n  --cert /etc/argus-agent/agent.crt --key /etc/argus-agent/agent.key -- \\\n  claude -p ${tr("\"Разбери {id} скиллом argus-incident и запиши вывод\"")} \\\n  --permission-mode dontAsk --tools "Skill,Read,Write,Edit" \\\n  --allowedTools "mcp__argus,Skill,Edit(/argus-reports/**)"`} />
           <p className={TEXT}>{tr("На сервере ARGUS добавьте в .env адрес приёмника и тот же секрет:")}</p>
           <CodeBlock label={tr("Настройка вебхука")} code={"ARGUS_WEBHOOK_URL=https://agent.example.org:8787/\nARGUS_WEBHOOK_SECRET=…"} />
           <CodeBlock label={tr("Применить настройку")} code="APP_VERSION=$(cat VERSION) docker compose up -d engine" />
@@ -139,7 +139,7 @@ export default async function McpPage() {
           <ul className={`list-disc space-y-2 pl-5 ${TEXT}`}>
             <li>{tr("Адрес — только https с сертификатом от публичного центра. Приёмник на той же машине можно оставить на http: ")}<Mono>ARGUS_WEBHOOK_ALLOW_HTTP=true</Mono>{tr(", но адрес 127.0.0.1 из контейнера не виден: какой указать, написано в руководстве.")}</li>
             <li>{tr("Приёмник не ответил — ARGUS сделает до восьми попыток с растущей паузой.")}</li>
-            <li>{tr("Агент читает журнал, а туда пишет и атакующий. Поэтому в команде узкие права: доступ к ARGUS и файлы только в argus-reports, без командной строки. Не расширяйте их и запускайте приёмник отдельным пользователем, а порт откройте только серверу ARGUS.")}</li>
+            <li>{tr("Агент читает журнал, а туда пишет и атакующий. Поэтому в команде узкие права: доступ к ARGUS, запись только в argus-reports, чтение только в каталоге запуска, без командной строки. Ключ TLS и другие секреты в этом каталоге не храните. Не расширяйте их и запускайте приёмник отдельным пользователем, а порт откройте только серверу ARGUS.")}</li>
           </ul>
         </div>
       </Panel>

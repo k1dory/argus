@@ -73,19 +73,31 @@ class Hook(unittest.TestCase):
         cwd = os.getcwd()
         self.addCleanup(os.chdir, cwd)
         os.chdir(self.dir.name)
-        good = Path("argus-reports/INC-7")
-        good.mkdir(parents=True)
-        (good / "report.json").write_text(json.dumps(EXAMPLE), encoding="utf-8")
-        bad = Path("argus-reports/INC-8")
-        bad.mkdir()
-        (bad / "report.json").write_text("{}", encoding="utf-8")
+        Path("example.json").write_text(json.dumps(EXAMPLE), encoding="utf-8")
+        good, bad = Path("argus-reports/INC-7"), Path("argus-reports/INC-8")
+        old = Path("argus-reports/INC-9")
+        old.mkdir(parents=True)
+        (old / "report.json").write_text(json.dumps(EXAMPLE), encoding="utf-8")
+        self.start("import os, sys; i = sys.argv[2].split()[-1]; d = 'argus-reports/' + i; os.makedirs(d, exist_ok=True);"
+                   "t = {'INC-7': open('example.json').read(), 'INC-8': '{}'}.get(i);"
+                   "t and open(d + '/report.json', 'w').write(t)")
         self.assertEqual(self.post(self.hook()), 202)
         self.assertEqual(self.post(self.hook("INC-8", "d2")), 202)
+        self.assertEqual(self.post(self.hook("INC-9", "d3")), 202)
         self.calls()
+        self.assertNotIn("INC-9: report", self.out.getvalue())
         self.assertTrue((good / "incident.html").is_file() and (good / "postmortem.md").is_file())
         self.assertIn("INC-7: report ready", self.out.getvalue())
         self.assertIn("INC-8: report failed", self.out.getvalue())
         self.assertFalse((bad / "incident.html").exists())
+
+    def test_broken_render_does_not_stop_the_worker(self):
+        with mock.patch.object(webhook.Receiver, "report_version", side_effect=[None, 1, None, None]), \
+                mock.patch.object(webhook.subprocess, "run", side_effect=FileNotFoundError):
+            self.assertEqual(self.post(self.hook()), 202)
+            self.assertEqual(self.post(self.hook("INC-8", "d2")), 202)
+            self.assertEqual(self.calls(), ["look at INC-7", "look at INC-8"])
+        self.assertIn("INC-7: report failed: FileNotFoundError", self.out.getvalue())
 
     def test_timeout_stops_the_whole_group(self):
         self.start("import subprocess, sys, time; p = subprocess.Popen(['sleep', '60']);"

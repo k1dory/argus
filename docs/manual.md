@@ -970,14 +970,16 @@ claude "Разбери INC-12: отчёт по атаке и постморте�
 ```sh
 mkdir -p ~/argus-agent && cd ~/argus-agent
 export ARGUS_WEBHOOK_SECRET=...      # тот же, что в .env ARGUS
-python3 ~/.claude/skills/argus-incident/webhook.py --listen 0.0.0.0:8787 --cert agent.crt --key agent.key -- \
+python3 ~/.claude/skills/argus-incident/webhook.py --listen 0.0.0.0:8787 --cert /etc/argus-agent/agent.crt \
+  --key /etc/argus-agent/agent.key -- \
   claude -p "Разбери {id} скиллом argus-incident и запиши вывод" \
   --permission-mode dontAsk --tools "Skill,Read,Write,Edit" \
   --allowedTools "mcp__argus,Skill,Edit(/argus-reports/**)"
 ```
 
-Агент без присмотра читает журнал, куда пишет и атакующий, поэтому права в команде узкие: файлы только
-в `argus-reports/`, командной строки нет. Отчёт из `report.json` агента собирает сам приёмник.
+Агент без присмотра читает журнал, куда пишет и атакующий, поэтому права в команде узкие: запись
+только в `argus-reports/`, чтение только в каталоге запуска, командной строки нет. Ключ TLS и другие
+секреты держите вне этого каталога: агент может их прочитать. Отчёт из `report.json` агента собирает сам приёмник.
 Не добавляйте `Bash(python3:*)`: это выполнение любого кода. Запускайте приёмник отдельным пользователем без своих ключей и файлов, порт
 откройте только серверу ARGUS. Неудачный запуск агента не повторяется, он виден в выводе приёмника.
 

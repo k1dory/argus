@@ -97,6 +97,7 @@ class Receiver(ThreadingHTTPServer):
         env = {k: v for k, v in os.environ.items() if k != "ARGUS_WEBHOOK_SECRET"}
         while True:
             incident = self.jobs.get()
+            before = self.report_version(incident)
             print(f"{incident}: agent started", flush=True)
             try:
                 # Its own process group, so that a timeout also stops what the agent has started.
@@ -108,16 +109,27 @@ class Receiver(ThreadingHTTPServer):
                 print(f"{incident}: agent failed: {type(err).__name__}", flush=True)
             finally:
                 self.stop_agent()
-                self.report(incident)
+                self.report(incident, before)
                 self.jobs.task_done()
 
-    def report(self, incident):
+    @staticmethod
+    def report_version(incident):
+        try:
+            return Path("argus-reports", incident, "report.json").stat().st_mtime_ns
+        except OSError:
+            return None
+
+    def report(self, incident, before):
+        if self.report_version(incident) in (None, before):
+            return  # none, or left from an earlier run
         src = Path("argus-reports", incident, "report.json")
-        if not src.is_file():
-            return
         # Separate process: a broken report must not take the receiver down.
-        r = subprocess.run([sys.executable, "-B", str(Path(__file__).with_name("render.py")), str(src)],
-                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        try:
+            r = subprocess.run([sys.executable, "-B", str(Path(__file__).with_name("render.py")), str(src)],
+                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+        except (OSError, subprocess.SubprocessError) as err:
+            print(f"{incident}: report failed: {type(err).__name__}", flush=True)
+            return
         print(f"{incident}: report {'ready' if r.returncode == 0 else 'failed'}\n{r.stdout.decode('utf-8', 'replace').strip()}", flush=True)
 
     def stop_agent(self):
