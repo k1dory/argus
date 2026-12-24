@@ -135,7 +135,7 @@ func newSession(t *testing.T, profileName string, names ...string) *session {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := newServer(&client{base: srv.URL, token: "x", http: srv.Client()}, ps)
+	server := newServer(&client{base: srv.URL, token: "x", http: srv.Client()}, ps, triageOptions{})
 	st, ct := mcp.NewInMemoryTransports()
 	ctx := context.Background()
 	ss, err := server.Connect(ctx, st, nil)

@@ -38,7 +38,7 @@ func TestToolCallSpanPropagatesToConsole(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := newServer(&client{base: con.URL, token: "api-token", http: &http.Client{Transport: telemetry.Transport(nil, true)}}, ps)
+	server := newServer(&client{base: con.URL, token: "api-token", http: &http.Client{Transport: telemetry.Transport(nil, true)}}, ps, triageOptions{agentToken: strings.Repeat("a", 40), trial: true})
 	st, ct := mcp.NewInMemoryTransports()
 	ctx := context.Background()
 	ss, err := server.Connect(ctx, st, nil)
@@ -128,7 +128,7 @@ func TestToolSpanParentIsCurrentHTTPRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := newServer(&client{base: con.URL, token: "api-token", http: &http.Client{Transport: telemetry.Transport(nil, true)}}, ps)
+	server := newServer(&client{base: con.URL, token: "api-token", http: &http.Client{Transport: telemetry.Transport(nil, true)}}, ps, triageOptions{})
 	inner := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, nil)
 	srv := httptest.NewServer(telemetry.Handler(requestSpanHeader(inner), telemetry.ServerOptions{}))
 	defer srv.Close()

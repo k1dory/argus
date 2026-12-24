@@ -22,6 +22,7 @@ import (
 var toolNames = map[string]bool{
 	"search_alerts": true, "search_events": true, "get_log": true, "list_incidents": true,
 	"get_incident": true, "sources_health": true, "get_actor": true,
+	"get_instruction": true, "submit_verdict": true, "trial_queue": true,
 }
 
 // traceTools — спан на вызов инструмента: «mcp.tool <имя>», без аргументов и

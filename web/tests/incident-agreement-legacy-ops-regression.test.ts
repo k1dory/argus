@@ -38,7 +38,7 @@ const FIXTURES = `
   agent_verdicts AS (
     SELECT incident_id, 'fixture-session' AS session_id,
            changed_at - INTERVAL 1 HOUR AS created_at,
-           'false_positive' AS verdict, '{}' AS verdict_json
+           'false_positive' AS verdict, '{}' AS verdict_json, 'live' AS mode
     FROM incident_state_events
   ),`;
 

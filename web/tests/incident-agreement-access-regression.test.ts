@@ -49,7 +49,8 @@ test("agreement: роли analyst/admin получают метрики, viewer 
       assert.equal(fetch.mock.callCount(), before);
     } else {
       await page.default({ searchParams: Promise.resolve({ window: "30d" }) });
-      assert.equal(fetch.mock.callCount(), before + 2);
+      // Метрики через API, метрики и сводка прогонов инструкций на странице.
+      assert.equal(fetch.mock.callCount(), before + 3);
     }
   }
 });

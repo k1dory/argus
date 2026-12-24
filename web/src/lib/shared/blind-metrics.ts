@@ -16,9 +16,8 @@ export function parseAgreementWindow(raw: string | null | undefined): AgreementW
 }
 
 /** Одна строка на сессию разбора в agent_verdicts — самая ранняя, при равном
- *  времени — по документу. Таблица — наследие прежнего разбора агентом
- *  (/api/triage/*, удалён): новые вердикты не пишутся, метрики согласия
- *  считаются по накопленным. */
+ *  времени — по документу. session_id нового вывода (POST /api/incidents/{id}/triage)
+ *  считает консоль (agent-triage.ts, verdictId). */
 export const AGENT_VERDICT_SESSION_ORDER = "(created_at, verdict_json)";
 
 /** Категория вердикта агента (схема argus-triage/v3) → ответ человека (миграция 0033).

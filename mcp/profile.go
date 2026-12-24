@@ -26,8 +26,9 @@ const (
 const profileHeader = "X-Argus-Mcp-Profile"
 
 type profile struct {
-	name string
-	red  *redact.Redactor
+	name  string
+	red   *redact.Redactor
+	trial bool // прогон инструкции: ответы людей скрыты (triage.go)
 }
 
 func (p *profile) triage() bool { return p.name == profileTriage }
@@ -162,12 +163,12 @@ var (
 
 // policy — редакция ответа для профиля. В full — только Drop raw (если не
 // просили) и секреты; в triage — ещё и форма полей и субъекты.
-func (p *profile) policy(shape redact.Shape, keepRaw bool) redact.Policy {
+func (p *profile) policy(shape redact.Shape, keepRaw, shaped bool) redact.Policy {
 	pol := redact.Policy{Subjects: subjectKeys, Hosts: hostKeys}
 	if !keepRaw {
 		pol.Drop = dropRaw
 	}
-	if p.triage() {
+	if shaped {
 		pol.Shape = shape
 	}
 	return pol
@@ -181,6 +182,11 @@ const piiMasked = "[скрыто: событие с ПДн (pii=1), смотре
 // known — исходные значения субъектов, которые надо заменить и в тексте
 // (разрешённый псевдоним фильтра: ответ может его процитировать).
 func (p *profile) render(body []byte, shape redact.Shape, keepRaw bool, known ...string) (*mcp.CallToolResult, any, error) {
+	return p.renderShaped(body, shape, keepRaw, p.triage(), known...)
+}
+
+// renderShaped — render с явным решением, ограничивать ли ответ формой полей.
+func (p *profile) renderShaped(body []byte, shape redact.Shape, keepRaw, shaped bool, known ...string) (*mcp.CallToolResult, any, error) {
 	v, err := decode(body)
 	if err != nil {
 		return toolError(err)
@@ -188,7 +194,7 @@ func (p *profile) render(body []byte, shape redact.Shape, keepRaw bool, known ..
 	if p.triage() {
 		p.pretriage(v)
 	}
-	out, err := json.Marshal(p.red.Document(v, p.policy(shape, keepRaw), known...))
+	out, err := json.Marshal(p.red.Document(v, p.policy(shape, keepRaw, shaped), known...))
 	if err != nil {
 		return toolError(fmt.Errorf("сериализация ответа: %w", err))
 	}

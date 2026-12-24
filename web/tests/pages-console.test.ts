@@ -88,6 +88,28 @@ beforeEach(() => {
   delete process.env.ARGUS_INTEGRATION_WAZUH;
 });
 
+/* ===== Вывод внешнего агента в карточке ===== */
+
+test("карточка: вывод агента и инструкция видны, в слепом разборе вывод не запрашивается", async () => {
+  const { isBlindIncident } = await import("../src/lib/blind");
+  const pick = (blind: boolean) => { for (let n = 1; ; n++) if (isBlindIncident(`INC-${n}`) === blind) return `INC-${n}`; };
+  await auth.createSession("analyst1", "analyst");
+  const { incidentGet, engineRules } = mocks.queries;
+  mocks.queries.incidentGet = async (id) => incidentRow({ incident_id: id });
+  mocks.queries.engineRules = async () => ({ rules: [{ ID: "ssh.bruteforce", Instruction: "Ищи успешный вход", InstructionVersion: "0123456789ab" }], health: null, error: null });
+  routes = [{ when: (s) => s.includes("FROM agent_verdicts"), rows: () => [{ id: "x", agent_name: "claude", first_created: NOW, final_verdict: "true_positive", final_confidence: 0.9,
+    final_version: "ffffffffffff", doc: JSON.stringify({ summary: "Вход удался <b>x</b>", checks: [{ check: "Успешный вход", finding: "10:01 root" }], missing: ["журнал sudo"] }) }] }];
+  try {
+    let text = await pageText(await incident.default(props({ id: pick(false) })));
+    for (const part of ["Вывод агента", "Угроза", "Вход удался", "10:01 root", "журнал sudo", "Инструкция правила с тех пор изменилась", "Ищи успешный вход"]) assert.ok(text.includes(part), part);
+    fetched.length = 0;
+    text = await pageText(await incident.default(props({ id: pick(true) })));
+    assert.ok(text.includes("Ищи успешный вход"));
+    assert.ok(!text.includes("Вход удался"));
+    assert.ok(!fetched.some((s) => s.includes("agent_verdicts")), "слепой разбор: вывод агента даже не читается");
+  } finally { Object.assign(mocks.queries, { incidentGet, engineRules }); }
+});
+
 /* ===== Обзор ===== */
 
 test("обзор: плитки инцидентов и классы источников; Wazuh-блок только с модулем", async () => {

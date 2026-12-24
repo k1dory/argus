@@ -39,6 +39,8 @@ import { incidentComments, incidentFirstResponse, incidentGet, incidentStateHist
 import { closureLabelText, isOpsIncident } from "@/lib/shared/closure-label";
 import { attackFormOptions } from "@/lib/shared/attack";
 import { blindComments, hideVerdicts } from "@/lib/blind";
+import { agentVerdictsFor, ruleInstruction } from "@/lib/agent-triage";
+import { AgentVerdictPanel } from "@/components/console/incidents/agent-verdict";
 
 export const dynamic = "force-dynamic";
 
@@ -73,7 +75,7 @@ export default async function IncidentPage({ params }: PageProps<"/incidents/[id
   // модели — ответ человека должен быть независим от них. Не запрашиваем вовсе,
   // чтобы ничего не утекло в разметку страницы.
   const blind = hideVerdicts(inc);
-  const [vr, ur, rr, cr, hr, fr, mr] = await Promise.all([
+  const [vr, ur, rr, cr, hr, fr, mr, ar, ir] = await Promise.all([
     safeQuery(() => blind ? Promise.resolve(null) : verdictGet(id)),
     safeQuery(() => session.role === "admin" ? listUsers() : Promise.resolve([])),
     safeQuery(() => responseLog({ incidentId: id, limit: 20 })),
@@ -81,6 +83,8 @@ export default async function IncidentPage({ params }: PageProps<"/incidents/[id
     safeQuery(() => incidentStateHistory(id)),
     safeQuery(() => incidentFirstResponse(id)),
     safeQuery(() => profileAddress ? ipMarks([profileAddress]) : Promise.resolve([])),
+    safeQuery(() => blind ? Promise.resolve([]) : agentVerdictsFor(id)),
+    safeQuery(() => ruleInstruction(inc.rule_id, 3000)),
   ]);
   const actorMark = mr.ok ? mr.data.find((mark) => mark.ip === profileAddress) : undefined;
   const verdict = vr.ok ? vr.data : null;
@@ -92,7 +96,7 @@ export default async function IncidentPage({ params }: PageProps<"/incidents/[id
   const comments = cr.ok ? (blind ? blindComments(cr.data) : cr.data) : [];
   const changes = hr.ok ? hr.data : [];
   const firstResponse = fr.ok ? fr.data : null;
-  const missing = [!vr.ok && tr("анализ модели"), !ur.ok && tr("список сотрудников"), !rr.ok && tr("журнал реагирования"), !cr.ok && tr("записи команды"), !hr.ok && tr("история изменений"), !fr.ok && tr("время первой реакции"), !mr.ok && tr("пометку IP")].filter(Boolean);
+  const missing = [!vr.ok && tr("анализ модели"), !ur.ok && tr("список сотрудников"), !rr.ok && tr("журнал реагирования"), !cr.ok && tr("записи команды"), !hr.ok && tr("история изменений"), !fr.ok && tr("время первой реакции"), !mr.ok && tr("пометку IP"), !ar.ok && tr("вывод агента"), !ir.ok && tr("инструкцию к разбору")].filter(Boolean);
 
   const techniques = incidentTechniques(inc.tags);
   const tags = plainTags(inc.tags);
@@ -214,6 +218,7 @@ export default async function IncidentPage({ params }: PageProps<"/incidents/[id
               </dl>}
             </Panel>
           )}
+          <AgentVerdictPanel verdicts={ar.ok ? ar.data : []} instruction={ir.ok ? ir.data : null} now={now} />
           <Panel label={tr("Цепочка событий")} meta={`${fmtNum(inc.event_count)} ${plural(inc.event_count, [tr("событие"), tr("события"), tr("событий")])} · ${span}`}>
             {inc.chain.length > 0 ? <ChainTable chain={inc.chain} date={formatTs(inc.first_ts, "date")} /> : (
               <Empty icon={ListTree} title={tr("{0}Строки цепочки движок не сохранил", inc.event_count > 0 ? tr("Событий: {0}. ", fmtNum(inc.event_count)) : "")}

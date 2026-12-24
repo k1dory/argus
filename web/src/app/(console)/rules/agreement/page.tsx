@@ -8,6 +8,8 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { safeQuery } from "@/lib/clickhouse";
 import { agreementMetrics, requireAgreementAccess } from "@/lib/blind-metrics";
 import { AGREEMENT_WINDOWS, LOW_DATA_N, parseAgreementWindow, type AgreementRule, type AgreementWindow, type Share } from "@/lib/shared/blind-metrics";
+import { trialReports } from "@/lib/agent-triage";
+import { TrialReports } from "@/components/console/trial-reports";
 import { splitForTuning } from "@/lib/shared/agreement-view";
 import { fmtNum } from "@/lib/shared/time";
 import { cn } from "@/lib/utils";
@@ -77,7 +79,7 @@ export default async function AgreementPage({ searchParams }: PageProps<"/rules/
   await requireAgreementAccess();
   const sp = await searchParams;
   const window = parseAgreementWindow(typeof sp.window === "string" ? sp.window : undefined) ?? "30d";
-  const res = await safeQuery(() => agreementMetrics(window));
+  const [res, trial] = await Promise.all([safeQuery(() => agreementMetrics(window)), safeQuery(() => trialReports())]);
   const groups = res.ok ? splitForTuning(res.data.rules) : { enough: [], lowData: [] };
   const t = res.ok ? res.data.total : null;
 
@@ -134,6 +136,10 @@ export default async function AgreementPage({ searchParams }: PageProps<"/rules/
                 </p>
               </div>
             )}
+          </Panel>
+
+          <Panel label={tr("Проверка инструкций на прошлых инцидентах")} meta={tr("агент разбирает закрытое, не видя ответа человека")}>
+            {trial.ok ? <TrialReports reports={trial.data} /> : <StorageUnavailable reason={trial.error} what={tr("прогоны инструкций")} />}
           </Panel>
 
           <details className="group text-[13px] text-muted-foreground">

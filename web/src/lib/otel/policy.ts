@@ -38,7 +38,7 @@ export function skipRequest(attrs: Record<string, unknown>): boolean {
 export const ROUTES = [
   "/", "/actors", "/actors/[id]", "/actors/by-alias", "/actors/lookup",
   "/api/auth/oidc/callback", "/api/auth/oidc/login", "/api/events/raw", "/api/events/tail",
-  "/api/incidents", "/api/incidents/[id]", "/api/incidents/[id]/markdown", "/api/incidents/agreement", "/api/incidents/labels",
+  "/api/incidents", "/api/incidents/[id]", "/api/incidents/[id]/markdown", "/api/incidents/[id]/triage", "/api/incidents/agreement", "/api/incidents/trial", "/api/incidents/labels",
   "/api/search", "/api/sources",
   "/api/v1/actors", "/api/v1/actors/[id]", "/api/v1/actors/[id]/report", "/api/v1/identities", "/api/v1/identities/[person]/aliases",
   "/api/v1/log", "/api/version",

@@ -45,7 +45,7 @@ Incidents show up within a minute.
 
 ## Let an AI agent investigate
 
-The MCP server gives an agent read-only access to incidents, events, and person timelines.
+The MCP server lets an agent read incidents, events, and person timelines, and attach its verdict to an incident. It cannot close incidents.
 Start it next to the demo:
 
 ```sh

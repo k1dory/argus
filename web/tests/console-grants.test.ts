@@ -37,7 +37,7 @@ test("лишних грантов INSERT у argus_console нет: каждой �
   const tables = new Set(files.flatMap(insertTables));
   const extra = [...consoleInsertGrants()].filter((t) => !tables.has(t));
   assert.deepEqual(extra, [], `грант INSERT без записи из консоли: ${extra.join(", ")}`);
-  for (const t of ["agent_verdicts", "triage_verdicts", "triage_verdict_claims", "triage_verdict_claims_v2", "triage_session_revocations"]) {
+  for (const t of ["triage_verdicts", "triage_verdict_claims", "triage_verdict_claims_v2", "triage_session_revocations"]) {
     assert.ok(!consoleInsertGrants().has(t), `${t}: разбор агентом удалён, INSERT консоли не нужен`);
   }
 });

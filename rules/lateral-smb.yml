@@ -24,3 +24,21 @@ enrich:
 analyst:
   profile: on-prem-strict
   redact: [user.email, host.serial]
+  instruction: |
+    Служебная учётка за минуты открыла SMB на много узлов.
+    1. Возьми узел и адрес, откуда шли сессии: это её обычное рабочее место?
+    2. Сравни с её активностью за 30 дней: ходила ли она на столько же узлов раньше и в те же часы.
+    3. Посмотри час до события на исходном узле: доступ к LSASS, новый вход, запуск из временной папки.
+    4. Посмотри час после: созданные службы, новые права, выгрузка данных.
+    Норма: учётка резервного копирования или инвентаризации, источник её обычный, такой же обход уже был по расписанию.
+    Угроза: источник для учётки новый, или на нём незадолго до этого крали пароли.
+    Похожее расписание без обычного источника нормой не считай.
+  instruction_en: |
+    A service account opened SMB to many hosts within minutes.
+    1. Take the host and address the sessions came from: is this where the account normally runs?
+    2. Compare with its activity over 30 days: has it reached this many hosts before, at the same hours.
+    3. Look at the hour before on the source host: LSASS access, a new logon, a program started from a temp folder.
+    4. Look at the hour after: created services, new privileges, data leaving.
+    Normal: a backup or inventory account, its usual source, and the same sweep has already run on schedule.
+    Threat: the source is new for this account, or credentials were stolen on it shortly before.
+    A matching schedule without the usual source is not enough to call it normal.

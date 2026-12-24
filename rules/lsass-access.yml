@@ -13,3 +13,21 @@ detection:
 
 analyst:
   profile: on-prem-strict
+  instruction: |
+    Процесс из пользовательской папки прочитал память LSASS: так крадут пароли и билеты.
+    1. Посмотри на узле 30 минут до события: откуда взялся файл, кто его запустил, был ли перед этим вход по сети.
+    2. Посмотри час после: пошла ли учётка с этого узла на другие машины, появились ли новые привилегии.
+    3. Проверь, встречался ли тот же файл на этом узле раньше.
+    Норма: файл — известный установщик или средство администрирования, он уже запускался здесь раньше, и после него тихо.
+    Угроза: после чтения памяти учётка пошла на другие узлы или файл появился только что.
+    Подпись файла сама по себе ничего не доказывает.
+    Если журнала узла за это время нет, ответь undetermined и напиши, какого журнала не хватило.
+  instruction_en: |
+    A process in a user folder read LSASS memory. This is how passwords and tickets are stolen.
+    1. Look at the host for the 30 minutes before the event: where the file came from, who started it, whether there was a network logon.
+    2. Look at the hour after: did the account move from this host to other machines, did it gain new privileges.
+    3. Check whether the same file has been seen on this host before.
+    Normal: the file is a known installer or admin tool, it has run here before, and nothing happened afterwards.
+    Threat: the account moved to other hosts after the memory read, or the file has only just appeared.
+    A valid signature proves nothing on its own.
+    If there is no host log for that time, answer undetermined and name the missing log.
