@@ -92,7 +92,8 @@ class Render(unittest.TestCase):
 
     def test_assumed_unsorted_and_empty(self):
         d = copy.deepcopy(EXAMPLE)
-        late = dict(d["steps"][0], ts="2026-12-24T12:00:00+03:00", title="Earlier", status="assumed", evidence=[])
+        late = dict(d["steps"][0], ts="2026-12-24T12:00:00+03:00", title="Earlier", status="assumed")
+        del late["evidence"]
         d["steps"].append(late)
         page, md = both(d)
         self.assertLess(md.index("Earlier"), md.index("RDP"))

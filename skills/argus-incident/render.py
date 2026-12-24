@@ -155,7 +155,7 @@ def load(raw):
     r["steps"] = []
     for i, s in enumerate(c.list("steps", g("steps"))):
         p = f"steps[{i}]"
-        s = c.obj(p, s, ("ts", "from", "to", "title", "status", "evidence"), ("detail", "technique"))
+        s = c.obj(p, s, ("ts", "from", "to", "title", "status"), ("detail", "technique", "evidence"))
         x = {"ts": c.time(p + ".ts", s.get("ts")), "title": c.text(p + ".title", s.get("title"), 90),
              "detail": c.text(p + ".detail", s.get("detail", ""), 1000, True),
              "status": c.enum(p + ".status", s.get("status"), STATUS),
@@ -166,7 +166,7 @@ def load(raw):
             x[k] = s.get(k)
             if not isinstance(x[k], str) or x[k] not in ids:
                 c.bad(f"{p}.{k}", "an id from entities")
-        for j, e in enumerate(c.list(p + ".evidence", s.get("evidence"), 10)):
+        for j, e in enumerate(c.list(p + ".evidence", s.get("evidence", []), 10)):
             q = f"{p}.evidence[{j}]"
             e = c.obj(q, e, ("ts", "source", "text"))
             x["evidence"].append({"ts": c.time(q + ".ts", e.get("ts")), "source": c.text(q + ".source", e.get("source"), 100),

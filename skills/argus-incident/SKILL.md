@@ -95,7 +95,14 @@ Rules for the content:
 - If it was not an attack, `steps` holds what actually happened, and `root_cause` says why the
   rule fired.
 
+- Limits, in characters: step `title` 90, `detail` 1000, evidence `text` 600, `summary` 2000. Leave
+  `evidence` out only for `assumed` steps.
+
 ## 3. Render and check
+
+If you have no shell, the receiver of the webhook started you: write `report.json` to
+`argus-reports/<the incident you were given>/`, check it against section 2 and stop there. The
+receiver renders it.
 
 ```sh
 python3 <this skill's directory>/render.py argus-reports/INC-12/report.json

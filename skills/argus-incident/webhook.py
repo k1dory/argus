@@ -7,7 +7,8 @@
 
 Everything after -- is the command; {id} becomes the incident number. Nothing else from the
 request reaches the command. The agent still reads log text that an attacker may have written,
-so give it narrow permissions: the full command is on the MCP page of the console.
+so give it narrow permissions and no shell: the full command is on the MCP page of the console.
+The agent writes argus-reports/<incident>/report.json; the receiver turns it into the report.
 Incidents run one at a time; a failed run is logged and not repeated. POSIX, standard library only.
 """
 import argparse
@@ -25,6 +26,7 @@ import sys
 import threading
 from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 EVENTS = ("incident.created", "incident.escalated")
 MAX_BODY = 1024 * 1024
@@ -41,6 +43,7 @@ def cut(sock):
 
 class Receiver(ThreadingHTTPServer):
     daemon_threads = True
+    request_queue_size = 64
 
     def __init__(self, addr, secret, command, timeout=1800):
         super().__init__(addr, Handler)
@@ -105,7 +108,17 @@ class Receiver(ThreadingHTTPServer):
                 print(f"{incident}: agent failed: {type(err).__name__}", flush=True)
             finally:
                 self.stop_agent()
+                self.report(incident)
                 self.jobs.task_done()
+
+    def report(self, incident):
+        src = Path("argus-reports", incident, "report.json")
+        if not src.is_file():
+            return
+        # Separate process: a broken report must not take the receiver down.
+        r = subprocess.run([sys.executable, "-B", str(Path(__file__).with_name("render.py")), str(src)],
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        print(f"{incident}: report {'ready' if r.returncode == 0 else 'failed'}\n{r.stdout.decode('utf-8', 'replace').strip()}", flush=True)
 
     def stop_agent(self):
         agent, self.agent = self.agent, None

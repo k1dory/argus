@@ -16,6 +16,7 @@ from pathlib import Path
 from unittest import mock
 
 import webhook
+from test_render import EXAMPLE
 
 SECRET = "s" * 32
 
@@ -68,6 +69,24 @@ class Hook(unittest.TestCase):
         self.assertEqual(self.post(self.hook(event="other")), 204)
         self.assertEqual(self.calls(), [])
 
+    def test_renders_the_report(self):
+        cwd = os.getcwd()
+        self.addCleanup(os.chdir, cwd)
+        os.chdir(self.dir.name)
+        good = Path("argus-reports/INC-7")
+        good.mkdir(parents=True)
+        (good / "report.json").write_text(json.dumps(EXAMPLE), encoding="utf-8")
+        bad = Path("argus-reports/INC-8")
+        bad.mkdir()
+        (bad / "report.json").write_text("{}", encoding="utf-8")
+        self.assertEqual(self.post(self.hook()), 202)
+        self.assertEqual(self.post(self.hook("INC-8", "d2")), 202)
+        self.calls()
+        self.assertTrue((good / "incident.html").is_file() and (good / "postmortem.md").is_file())
+        self.assertIn("INC-7: report ready", self.out.getvalue())
+        self.assertIn("INC-8: report failed", self.out.getvalue())
+        self.assertFalse((bad / "incident.html").exists())
+
     def test_timeout_stops_the_whole_group(self):
         self.start("import subprocess, sys, time; p = subprocess.Popen(['sleep', '60']);"
                    "open(sys.argv[1], 'a').write(str(p.pid)); time.sleep(60)", timeout=2)
@@ -86,11 +105,14 @@ class Hook(unittest.TestCase):
         with mock.patch.object(webhook, "REQUEST_SECONDS", 1):
             socks = [socket.create_connection(self.srv.server_address) for _ in range(40)]
             self.addCleanup(lambda: [s.close() for s in socks])
-            socks[0].sendall(b"POST / HTTP/1.1\r\nContent-Length: 1000\r\n\r\n")
-            time.sleep(0.5)
-            self.assertLess(threading.active_count(), 3 * webhook.MAX_CONNECTIONS)
-            socks[0].sendall(b"x")
-            time.sleep(1.5)
+            # Held open byte by byte: only the overall deadline ends it.
+            with contextlib.suppress(OSError):
+                socks[0].sendall(b"POST / HTTP/1.1\r\nContent-Length: 1000\r\n\r\n")
+                for _ in range(20):
+                    self.assertLess(threading.active_count(), 3 * webhook.MAX_CONNECTIONS)
+                    time.sleep(0.2)
+                    socks[0].sendall(b"x")
+                self.fail("the slow client is still connected")
         self.assertEqual(self.post(self.hook()), 202)
 
 

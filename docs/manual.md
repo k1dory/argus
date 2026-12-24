@@ -972,13 +972,13 @@ mkdir -p ~/argus-agent && cd ~/argus-agent
 export ARGUS_WEBHOOK_SECRET=...      # тот же, что в .env ARGUS
 python3 ~/.claude/skills/argus-incident/webhook.py --listen 0.0.0.0:8787 --cert agent.crt --key agent.key -- \
   claude -p "Разбери {id} скиллом argus-incident и запиши вывод" \
-  --permission-mode dontAsk --tools "Skill,Read,Write,Edit,Bash" \
-  --allowedTools "mcp__argus,Skill,Edit(/argus-reports/**),Bash(python3 $HOME/.claude/skills/argus-incident/render.py *)"
+  --permission-mode dontAsk --tools "Skill,Read,Write,Edit" \
+  --allowedTools "mcp__argus,Skill,Edit(/argus-reports/**)"
 ```
 
 Агент без присмотра читает журнал, куда пишет и атакующий, поэтому права в команде узкие: файлы только
-в `argus-reports/`, из программ — только `render.py`. `Bash(python3:*)` вместо этого дал бы
-выполнение любого кода. Запускайте приёмник отдельным пользователем без своих ключей и файлов, порт
+в `argus-reports/`, командной строки нет. Отчёт из `report.json` агента собирает сам приёмник.
+Не добавляйте `Bash(python3:*)`: это выполнение любого кода. Запускайте приёмник отдельным пользователем без своих ключей и файлов, порт
 откройте только серверу ARGUS. Неудачный запуск агента не повторяется, он виден в выводе приёмника.
 
 Приёмник на одной машине с ARGUS может работать по http: `ARGUS_WEBHOOK_ALLOW_HTTP=true` и адрес
