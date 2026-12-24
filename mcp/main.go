@@ -69,7 +69,63 @@ type client struct {
 	http  *http.Client
 }
 
-func (c *client) get(ctx context.Context, path string, q url.Values) (json.RawMessage, error) {
+// do — единственное место, где токен уходит в сеть. Перенаправления не
+// выполняются: страница входа вместо API — не ответ консоли, а Go передаёт
+// Authorization и на другой порт того же хоста. Ожидается ровно код want с JSON,
+// всё остальное — ошибка.
+func (c *client) do(req *http.Request, token string, want int, maxLen int64) ([]byte, error) {
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Accept", "application/json")
+	h := *c.http
+	h.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := h.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("консоль ARGUS недоступна: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 == 3 {
+		return nil, redirectError(resp)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxLen+1))
+	if err != nil {
+		return nil, fmt.Errorf("чтение ответа консоли: %w", err)
+	}
+	if int64(len(body)) > maxLen {
+		return nil, fmt.Errorf("ответ консоли больше %d МБ — уменьшите limit или сузьте запрос", maxLen>>20)
+	}
+	if resp.StatusCode != want {
+		return nil, &statusError{status: resp.StatusCode, body: body}
+	}
+	if !json.Valid(body) {
+		return nil, fmt.Errorf("консоль вернула не JSON (%s): проверьте ARGUS_URL", resp.Header.Get("Content-Type"))
+	}
+	return body, nil
+}
+
+// redirectError — в тексте только протокол и хост адреса: в пути и query бывают токены входа.
+func redirectError(resp *http.Response) error {
+	to := ""
+	if u, err := resp.Location(); err == nil && u.Host != "" {
+		to = " на «" + u.Scheme + "://" + u.Host + "»"
+	}
+	return fmt.Errorf("консоль ответила перенаправлением (%d)%s: токен туда не отправлен, запрос не выполнен. "+
+		"ARGUS_URL должен вести прямо на консоль (тот же протокол, хост и порт), а прокси с единым входом — "+
+		"пропускать /api/* с заголовком Authorization без страницы входа", resp.StatusCode, to)
+}
+
+// statusError — ответ с неожиданным кодом. body пишет консоль или прокси перед ней.
+type statusError struct {
+	status int
+	body   []byte
+}
+
+func (e *statusError) Error() string {
+	return fmt.Sprintf("консоль ответила %d: %s", e.status, trim(string(e.body), 500))
+}
+
+// get — чтение из API консоли. need — поля, без которых ответ не от этого метода
+// API (JSON страницы входа, чужой сервис): иначе модель приняла бы его за «ничего не найдено».
+func (c *client) get(ctx context.Context, path string, q url.Values, need ...string) (json.RawMessage, error) {
 	u := strings.TrimRight(c.base, "/") + path
 	if len(q) > 0 {
 		u += "?" + q.Encode()
@@ -78,31 +134,29 @@ func (c *client) get(ctx context.Context, path string, q url.Values) (json.RawMe
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.token)
-	req.Header.Set("Accept", "application/json")
-	resp, err := c.http.Do(req)
+	body, err := c.do(req, c.token, http.StatusOK, maxBody)
 	if err != nil {
-		return nil, fmt.Errorf("консоль ARGUS недоступна: %w", err)
+		var se *statusError
+		if errors.As(err, &se) && se.status == http.StatusUnauthorized {
+			return nil, errors.New("консоль отклонила токен (401): проверьте ARGUS_API_TOKEN у консоли и у MCP")
+		}
+		return nil, err
 	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
-	if err != nil {
-		return nil, fmt.Errorf("чтение ответа консоли: %w", err)
-	}
-	if len(body) > maxBody {
-		return nil, fmt.Errorf("ответ консоли больше %d МБ — уменьшите limit или сузьте запрос", maxBody>>20)
-	}
-	if resp.StatusCode == http.StatusUnauthorized {
-		return nil, fmt.Errorf("консоль отклонила токен (401): проверьте ARGUS_API_TOKEN у консоли и у MCP")
-	}
-	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("консоль ответила %d: %s", resp.StatusCode, trim(string(body), 500))
-	}
-	if !json.Valid(body) {
-		return nil, fmt.Errorf("консоль вернула не JSON (%s): проверьте ARGUS_URL", resp.Header.Get("Content-Type"))
+	if len(need) > 0 {
+		var doc map[string]json.RawMessage
+		if err := json.Unmarshal(body, &doc); err != nil {
+			return nil, errUnexpectedAnswer
+		}
+		for _, k := range need {
+			if v, ok := doc[k]; !ok || string(v) == "null" {
+				return nil, errUnexpectedAnswer
+			}
+		}
 	}
 	return body, nil
 }
+
+var errUnexpectedAnswer = errors.New("ответ не похож на ответ API консоли ARGUS: проверьте ARGUS_URL и прокси перед консолью")
 
 // ---- входы инструментов ----
 
@@ -339,7 +393,7 @@ func logTool(c *client, ps *profiles) func(context.Context, *mcp.CallToolRequest
 		if err != nil {
 			return p.toolError(err, resolved)
 		}
-		body, err := c.get(ctx, "/api/v1/log", q)
+		body, err := c.get(ctx, "/api/v1/log", q, "items")
 		if err != nil {
 			return p.toolError(err, resolved)
 		}
@@ -377,7 +431,7 @@ func searchTool(c *client, ps *profiles, index string) func(context.Context, *mc
 				q.Set("raw", "0")
 			}
 		}
-		body, err := c.get(ctx, "/api/search", q)
+		body, err := c.get(ctx, "/api/search", q, "rows")
 		if err != nil {
 			return p.toolError(err, resolved) // консоль может процитировать запрос с исходным субъектом
 		}
@@ -456,7 +510,7 @@ func newServer(c *client, ps *profiles, o triageOptions) *mcp.Server {
 			if in.Page > 0 {
 				q.Set("page", fmt.Sprint(in.Page))
 			}
-			body, err := c.get(ctx, "/api/incidents", q)
+			body, err := c.get(ctx, "/api/incidents", q, "rows")
 			if err != nil {
 				return p.toolError(err)
 			}
@@ -469,7 +523,7 @@ func newServer(c *client, ps *profiles, o triageOptions) *mcp.Server {
 			if err != nil {
 				return p.toolError(err)
 			}
-			body, err := c.get(ctx, "/api/incidents/"+id, nil)
+			body, err := c.get(ctx, "/api/incidents/"+id, nil, "incident")
 			if err != nil {
 				return p.toolError(err)
 			}
@@ -478,7 +532,7 @@ func newServer(c *client, ps *profiles, o triageOptions) *mcp.Server {
 	mcp.AddTool(server, &mcp.Tool{Name: "sources_health", Description: "Живость источников: коллекторы, последний heartbeat, EPS за минуту, дропы. " + untrustedNotice},
 		func(ctx context.Context, req *mcp.CallToolRequest, _ emptyIn) (*mcp.CallToolResult, any, error) {
 			p := ps.of(req)
-			body, err := c.get(ctx, "/api/sources", nil)
+			body, err := c.get(ctx, "/api/sources", nil, "sources")
 			if err != nil {
 				return p.toolError(err)
 			}

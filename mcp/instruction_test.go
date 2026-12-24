@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -33,7 +34,11 @@ func (c *triageConsole) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		_ = json.Unmarshal(b, &c.posted)
 		w.WriteHeader(c.status)
-		_, _ = io.WriteString(w, c.reply)
+		reply := c.reply
+		if reply == "" { // как консоль: подтверждение с режимом из запроса
+			reply = fmt.Sprintf(`{"id":"x","incident_id":"INC-7","mode":%q}`, c.posted["mode"])
+		}
+		_, _ = io.WriteString(w, reply)
 	case r.URL.Path == "/api/incidents/INC-7/triage":
 		_, _ = io.WriteString(w, `{"incident_id":"INC-7","rule_id":"r-1","rule_title":"T","instruction":{"text":"Проверь вход. password=hunter2secret","version":"0123456789ab"}}`)
 	case r.URL.Path == "/api/incidents/INC-8/triage":
@@ -53,7 +58,7 @@ func (c *triageConsole) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func triageSession(t *testing.T, profileName string, o triageOptions) (*session, *triageConsole) {
 	t.Helper()
-	con := &triageConsole{status: http.StatusCreated, reply: `{"id":"x","incident_id":"INC-7","mode":"live"}`}
+	con := &triageConsole{status: http.StatusCreated}
 	srv := httptest.NewServer(con)
 	t.Cleanup(srv.Close)
 	ps, err := newProfiles(profileName, []byte("pseudonym-key-for-tests-0123456789"), nil, nil)

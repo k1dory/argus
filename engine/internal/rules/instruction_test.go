@@ -1,6 +1,8 @@
 package rules
 
 import (
+	"bytes"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -43,11 +45,29 @@ func TestInstructionVersionFollowsText(t *testing.T) {
 	}
 }
 
+// Слишком длинная инструкция не применяется целиком и с предупреждением, а правило
+// остаётся: отказ файла отключил бы весь пользовательский каталог.
 func TestInstructionTooLong(t *testing.T) {
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
 	for _, field := range []string{"instruction", "instruction_en"} {
-		_, err := loadInstruction(t, "  "+field+": "+strings.Repeat("a", MaxInstruction+1)+"\n")
-		if err == nil || !strings.Contains(err.Error(), "analyst."+field) {
-			t.Fatalf("%s: ожидался отказ, получено %v", field, err)
+		logs.Reset()
+		r, err := loadInstruction(t, "  "+field+": "+strings.Repeat("a", MaxInstruction+1)+"\n")
+		if err != nil {
+			t.Fatalf("%s: правило отвергнуто: %v", field, err)
+		}
+		if r.Analyst.Instruction != "" || r.Analyst.InstructionEN != "" || r.Analyst.InstructionVersion() != "" {
+			t.Fatalf("%s: инструкция применена", field)
+		}
+		if !strings.Contains(r.Analyst.InstructionProblem, "analyst."+field+":") || !strings.Contains(logs.String(), "analyst."+field+":") || !strings.Contains(logs.String(), "t-1") {
+			t.Fatalf("%s: нет предупреждения: %q, журнал %s", field, r.Analyst.InstructionProblem, logs.String())
+		}
+		logs.Reset()
+		r, err = loadInstruction(t, "  "+field+": "+strings.Repeat("a", MaxInstruction)+"\n")
+		if err != nil || r.Analyst.InstructionProblem != "" || logs.Len() != 0 || len(r.Analyst.Instruction+r.Analyst.InstructionEN) != MaxInstruction {
+			t.Fatalf("%s: ровно предел: %v, %q, журнал %s", field, err, r.Analyst.InstructionProblem, logs.String())
 		}
 	}
 }
@@ -67,6 +87,9 @@ func TestShippedInstructionsBilingual(t *testing.T) {
 		}
 		if (r.Analyst.Instruction == "") != (r.Analyst.InstructionEN == "") {
 			t.Errorf("%s: инструкция есть только на одном языке", f)
+		}
+		if r.Analyst.InstructionProblem != "" {
+			t.Errorf("%s: %s", f, r.Analyst.InstructionProblem)
 		}
 		if r.Analyst.Instruction != "" {
 			n++

@@ -365,6 +365,7 @@ func TestIncidentTools(t *testing.T) {
 	if len(q) != 0 {
 		t.Fatalf("без фильтров параметров нет: %v", q)
 	}
+	con.set(0, `{"incident":{"incident_id":"INC-7","status":"new"}}`)
 	if _, isErr := s.call("get_incident", map[string]any{"id": " 7 "}); isErr {
 		t.Fatal("get_incident по номеру")
 	}
