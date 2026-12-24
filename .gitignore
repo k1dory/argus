@@ -1,6 +1,7 @@
 # build artifacts
 *.log
 .env
+.env.tmp*
 backups/
 *.age
 *.enc

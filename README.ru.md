@@ -26,7 +26,7 @@ curl -fsSL https://raw.githubusercontent.com/k1dory/argus/main/install.sh | bash
 curl -fsSL https://raw.githubusercontent.com/k1dory/argus/main/install.sh | bash -s -- --host siem.example.org
 ```
 
-Скрипт скачает последний выпуск в `./argus`. Он не просит sudo и не ставит Docker.
+Скрипт скачает последний выпуск в `./argus`. Он не просит sudo, не ставит Docker и не трогает другой ARGUS на той же машине.
 Демо руками: `git clone https://github.com/k1dory/argus && cd argus && ./scripts/argus quickstart`.
 
 Демо скачает готовые образы (если их нет для этого кода или процессора — соберёт за несколько минут), зальёт вымышленную атаку из ролика и напечатает адрес и пароль.
@@ -90,7 +90,21 @@ detection:
 
 ## В работу
 
-`./scripts/argus init` создаёт `.env` со своими секретами, `make deploy` ставит подписанные образы.
+Возьмите последний выпуск, создайте `.env` со своими секретами и поставьте образы выпуска. `make deploy` сначала
+проверяет их подписи; нужны [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) и make.
+
+```sh
+git clone https://github.com/k1dory/argus && cd argus
+git checkout "$(git describe --tags --abbrev=0)"
+./scripts/argus init --no-up
+printf '%s\n' ARGUS_IMAGE_PREFIX=ghcr.io/k1dory/argus COSIGN_PUBKEY=./cosign.pub >>.env
+# впишите в .env CONSOLE_HOST — имя, по которому будете открывать консоль
+make deploy
+```
+
+`install.sh` ставит те же образы, но подписи не проверяет. Обновить любую из этих установок: сделайте резервную копию и
+запустите `./scripts/argus upgrade vX.Y.Z`; для выпусков по 1.0.0-rc48 нужен [ещё один шаг](docs/manual.md#обновление).
+
 Перед выкаткой пройдите [чек-лист](docs/manual.md#прод-чек-лист-перед-выкаткой); для сервера есть
 [роль Ansible](deploy/ansible/README.md).
 

@@ -5,6 +5,7 @@ COMPOSE_DEV := docker compose --env-file .env.dev -f docker-compose.yml -f docke
 
 up: ## Собрать и поднять стек (.env от ./scripts/argus init; профили — COMPOSE_PROFILES из .env: wazuh, mcp)
 	APP_VERSION=$(APP_VERSION) docker compose up -d --build
+	@if grep -q '^APP_VERSION=' .env 2>/dev/null; then ./scripts/argus pin '$(APP_VERSION)'; fi
 
 up-dev: ## Стенд: дефолтные секреты из .env.dev, ARGUS_DEV=1 (docker-compose.dev.yml)
 	APP_VERSION=$(APP_VERSION) $(COMPOSE_DEV) up -d --build
@@ -16,6 +17,7 @@ demo: sample replay ## Демо-данные: записанный трафик 
 
 deploy: verify-images ## Прод: образы версии из реестра (ARGUS_IMAGE_PREFIX в .env), без сборки на хосте
 	APP_VERSION=$(APP_VERSION) docker compose pull
+	@./scripts/argus pin '$(APP_VERSION)'
 	APP_VERSION=$(APP_VERSION) docker compose up -d --no-build
 
 verify-images: ## Проверить подписи cosign образов версии (COSIGN_PUBKEY, ARGUS_IMAGE_PREFIX — из окружения или .env; пусто — предупреждение)

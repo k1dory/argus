@@ -1,80 +1,325 @@
 #!/usr/bin/env bash
-# install.sh: выбор выпуска, каталога и режима. Docker, git и curl подменены, сети нет.
+# install.sh: выбор выпуска и каталога, защита чужой установки, порты, готовность, версия.
+# Docker, curl, sleep и git clone подменены, сети нет; порты проверяются настоящими сокетами.
+#   ./scripts/install_test.sh [имя_теста…]
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root="$PWD"
-tmp="$(mktemp -d)"
+tmp="$(cd "$(mktemp -d)" && pwd -P)"
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/bin" "$tmp/src/scripts"
-export LOG="$tmp/log" SRC="$tmp/src"
+REAL_GIT="$(command -v git)"; REAL_AWK="$(command -v awk)"
+export LOG="$tmp/log" SRC="$tmp/src" STATE="$tmp/state" REAL_GIT REAL_AWK
 echo 1.2.3 >"$SRC/VERSION"
-printf 'CONSOLE_HOST=argus.local\n#ARGUS_IMAGE_PREFIX=example\n' >"$SRC/.env.example"
+printf 'CONSOLE_HOST=argus.local\n#ARGUS_IMAGE_PREFIX=example\nARGUS_INTEGRATION_WAZUH=0\n' >"$SRC/.env.example"
+# shellcheck disable=SC2016  # подстановка compose, не оболочки
+echo 'x: ${CLICKHOUSE_PASSWORD:?нужен}' >"$SRC/docker-compose.yml"
 cat >"$SRC/scripts/argus" <<'STUB'
 #!/bin/sh
 echo "argus $*" >>"$LOG"
-[ "$1" != init ] || [ -f .env ] || cp .env.example .env
+case "$1" in init|quickstart) [ -f .env ] || (umask 077; cp .env.example .env) ;; esac
 STUB
+
+# Свободные порты вместо настоящих: на машине разработчика 8443 может быть занят.
+read -r P_ENGINE P_COLLECTOR P_WEB P_CADDY P_UDP <<<"$(python3 -I -c '
+import socket
+s = [socket.socket(socket.AF_INET, k) for k in [socket.SOCK_STREAM] * 4 + [socket.SOCK_DGRAM]]
+[x.bind(("127.0.0.1", 0)) for x in s]
+print(*[x.getsockname()[1] for x in s])')"
+export P_ENGINE P_COLLECTOR P_WEB P_CADDY P_UDP
+
 cat >"$tmp/bin/docker" <<'STUB'
 #!/bin/sh
 echo "docker $* APP_VERSION=${APP_VERSION:-}" >>"$LOG"
-case "$*" in info) exit "${DOCKER_DOWN:-0}" ;; *admin-password*) echo secret-pass ;; esac
+show() { [ ! -f "$STATE/$1" ] || cat "$STATE/$1"; }
+case "$*" in
+  info) exit "${DOCKER_DOWN:-0}" ;;
+  "ps -a "*) show containers; exit "${PS_FAIL:-0}" ;;
+  "ps "*) show published ;;
+  "volume ls "*--filter*) show volumes_labelled; exit "${VOLUME_FAIL:-0}" ;;
+  "volume ls "*) show volumes_labelled; show volumes_other ;;
+  "compose "*"config --format json")
+    [ -z "${CONFIG_FAIL:-}" ] || { echo "bad config" >&2; exit 1; }
+    [ -n "${CLICKHOUSE_PASSWORD:-}" ] || { echo "required variable is missing" >&2; exit 1; }
+    cat <<JSON
+{"name": "$(basename "$PWD")", "volumes": {"data": {"name": "custom-data"}}, "services": {
+ "engine": {"ports": [{"host_ip": "127.0.0.1", "target": 8090, "published": "$P_ENGINE", "protocol": "tcp"}]},
+ "collector": {"ports": [{"host_ip": "127.0.0.1", "target": 8088, "published": "$P_COLLECTOR", "protocol": "tcp"},
+   {"target": 2055, "published": "$P_UDP", "protocol": "udp"}]},
+ "web": {"ports": [{"host_ip": "127.0.0.1", "target": 3000, "published": "$P_WEB", "protocol": "tcp"}]},
+ "caddy": {"ports": [{"target": 8443, "published": "$P_CADDY", "protocol": "tcp"}]}, "clickhouse": {}}}
+JSON
+    ;;
+  "compose port engine 8090") echo "127.0.0.1:$P_ENGINE" ;;
+  "compose port collector 8088") echo "127.0.0.1:$P_COLLECTOR" ;;
+  "compose port web 3000") echo "127.0.0.1:$P_WEB" ;;
+  "compose port caddy 8443") echo "0.0.0.0:$P_CADDY" ;;
+  "compose pull"*) exit "${PULL_FAIL:-0}" ;;
+  "compose up"*) exit "${UP_FAIL:-0}" ;;
+  *admin-password*) echo secret-pass ;;
+esac
 STUB
 cat >"$tmp/bin/git" <<'STUB'
 #!/bin/sh
 echo "git $*" >>"$LOG"
+case "$*" in *" clone "*) ;; *) exec "$REAL_GIT" "$@" ;; esac
+[ -z "${CLONE_FAIL:-}" ] || exit 128
 for last; do :; done
+mkdir -p "$(dirname "$last")"
 cp -R "$SRC" "$last"
 STUB
+# DOWN — порты, которые не отвечают; DOWN_FIRST — сколько первых проверок не отвечает никто.
 cat >"$tmp/bin/curl" <<'STUB'
 #!/bin/sh
-case "$*" in *releases/latest*) printf 'https://github.com/k1dory/argus/releases/tag/v1.2.3' ;; esac
+for url; do :; done
+echo "curl $url" >>"$LOG"
+case "$url" in
+  */releases/latest) printf 'https://github.com/k1dory/argus/releases/tag/v1.2.3'; exit 0 ;;
+  */login) exit 0 ;;
+esac
+if [ -n "${DOWN_FIRST:-}" ] && [ "$(grep -c '^curl http' "$LOG")" -le "$DOWN_FIRST" ]; then exit 7; fi
+for p in ${DOWN:-}; do case "$url" in *":$p/"*) exit 7 ;; esac; done
+STUB
+printf '#!/bin/sh\nexit 0\n' >"$tmp/bin/sleep"
+# Права временных файлов с секретами — в тот миг, когда в них пишут.
+cat >"$tmp/bin/awk" <<'STUB'
+#!/bin/sh
+for f in .env.tmp*; do [ ! -e "$f" ] || ls -l "$f" | cut -c1-10 >>"$STATE/modes"; done
+exec "$REAL_AWK" "$@"
 STUB
 chmod +x "$tmp/bin/"* "$SRC/scripts/argus"
-export PATH="$tmp/bin:$PATH" ARGUS_LANG=en
-unset ARGUS_REPO APP_VERSION
+export PATH="$tmp/bin:$PATH" ARGUS_LANG=en ARGUS_WAIT=0
+unset ARGUS_REPO APP_VERSION COMPOSE_PROJECT_NAME COMPOSE_PROFILES CLICKHOUSE_PASSWORD
+umask 022
 
 out=""
 fail() { printf '%s\n%s\n--- log\n' "$1" "$out" >&2; cat "$LOG" >&2; exit 1; }
 # Как в README: скрипт приходит в bash через stdin.
 run() { : >"$LOG"; out="$(cd "$work" && bash -s -- "$@" <"$root/install.sh" 2>&1)"; }
-fresh() { work="$(mktemp -d "$tmp/work.XXXXXX")"; }
+refused() { if run "$@"; then return 1; fi; }
+fresh() { work="$(mktemp -d "$tmp/work.XXXXXX")"; rm -rf "$STATE"; mkdir "$STATE"; }
 logged() { grep -qF -- "$1" "$LOG" || fail "$2"; }
+not_logged() { if grep -qF -- "$1" "$LOG"; then fail "$2"; fi; }
+said() { grep -qF -- "$1" <<<"$out" || fail "нет сообщения: $1"; }
+env_is() { grep -qxF -- "$1" "$work/argus/.env" || fail "в .env нет $1"; }
+untouched() { [ ! -e "$work/argus/.env" ] || fail "$1: создан .env"; not_logged 'compose up' "$1: запущены контейнеры"; }
+# listen tcp|udp PORT — занять порт настоящим сокетом.
+listen() {
+  python3 -I -c '
+import socket, sys, time
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM if sys.argv[1] == "udp" else socket.SOCK_STREAM)
+s.bind(("127.0.0.1" if sys.argv[1] == "tcp" else "0.0.0.0", int(sys.argv[2])))
+if sys.argv[1] == "tcp": s.listen()
+open(sys.argv[3], "w").close()
+time.sleep(60)' "$1" "$2" "$STATE/listening" &
+  listener=$!
+  # shellcheck disable=SC2064  # номер процесса подставляется сейчас
+  trap "kill $listener 2>/dev/null" EXIT
+  for _ in $(seq 1 100); do [ ! -e "$STATE/listening" ] || return 0; /bin/sleep 0.1; done
+  fail "порт не занят"
+}
+
+t_demo() {
+  fresh; run --demo || fail "демо не поставлено"
+  logged "--branch v1.2.3 -- https://github.com/k1dory/argus " "взят не последний выпуск"
+  logged 'argus quickstart' "демо не запущено"
+  run --demo || fail "повторный запуск не прошёл"
+  not_logged ' clone ' "готовый каталог скачан заново"
+  env_is 'APP_VERSION=1.2.3'
+  refused --demo --version v9.9.9 || fail "готовая установка молча сменила версию"
+}
+t_install() {
+  fresh; run --host siem.example.org || fail "обычная установка не прошла"
+  logged 'argus init --no-up' "нет init"
+  logged 'compose pull --quiet APP_VERSION=1.2.3' "скачаны образы не той версии"
+  logged 'compose up -d --no-build APP_VERSION=1.2.3' "образы не той версии"
+  not_logged quickstart "вместе с обычной установкой запущено демо"
+  env_is 'CONSOLE_HOST=siem.example.org'
+  env_is 'ARGUS_IMAGE_PREFIX=ghcr.io/k1dory/argus'
+  said "https://siem.example.org:$P_CADDY "; said 'secret-pass'
+  sed -i.bak 's|^ARGUS_IMAGE_PREFIX=.*|ARGUS_IMAGE_PREFIX=registry.example/argus|' "$work/argus/.env"
+  run || fail "повтор обычной установки не прошёл"
+  env_is 'CONSOLE_HOST=siem.example.org'
+  env_is 'ARGUS_IMAGE_PREFIX=registry.example/argus'
+}
+t_localhost_and_demo_dir() {
+  fresh; run || fail "обычная установка без --host не прошла"
+  env_is 'CONSOLE_HOST=localhost'
+  echo 'ARGUS_QUICKSTART=1' >>"$work/argus/.env"
+  refused || fail "обычная установка встала поверх демо"
+}
+t_foreign_directory() {
+  fresh; mkdir "$work/argus"; echo mine >"$work/argus/file"
+  refused || fail "занят чужой каталог"
+  [ "$(cat "$work/argus/file")" = mine ] || fail "чужой каталог изменён"
+}
+t_arguments() {
+  fresh
+  refused --host 'a b;c' || fail "принято неверное имя"
+  refused --demo --host siem.example.org || fail "--host принят вместе с --demo"
+  local key
+  for key in --host --dir --version; do
+    refused "$key" --demo || fail "$key принял --demo как значение"
+    said 'install.sh [--host NAME'
+  done
+  refused --host || fail "--host без значения"
+  [ -z "$(ls "$work")" ] || fail "после неверных ключей что-то создано"
+}
+t_from_checkout() {
+  fresh; cp -R "$SRC" "$work/copy"; cp install.sh "$work/copy/install.sh"; : >"$LOG"
+  out="$("$work/copy/install.sh" --demo 2>&1)" || fail "запуск из копии не прошёл"
+  not_logged ' clone ' "из копии репозитория пошло скачивание"
+  logged 'argus quickstart' "из копии демо не запущено"
+}
+
+# Находка 1: чужие контейнеры и тома.
+t_inside_argus() {
+  fresh; run || fail "установка не прошла"
+  work="$work/argus"; run || fail "запуск внутри ARGUS не прошёл"
+  not_logged ' clone ' "внутри ARGUS скачан второй"
+  [ ! -e "$work/argus" ] || fail "внутри ARGUS создан ./argus"
+  refused --version v9.9.9 || fail "внутри ARGUS молча взята другая версия"
+}
+t_other_containers() {
+  fresh; mkdir "$work/first"; echo "dir=$work/first" >"$STATE/containers"
+  refused || fail "установка захватила контейнеры соседней"
+  said "$work/first"; [ ! -e "$work/argus" ] || fail "каталог создан до проверки"
+  # Код уже скачан: проверка обязана сработать и здесь.
+  cp -R "$SRC" "$work/argus"
+  refused || fail "готовый каталог захватил чужие контейнеры"
+  said "$work/first"; untouched "чужие контейнеры"
+  # Даже со своим .env.
+  cp "$SRC/.env.example" "$work/argus/.env"; cp "$work/argus/.env" "$STATE/before"
+  refused || fail "каталог с .env захватил чужие контейнеры"
+  cmp -s "$STATE/before" "$work/argus/.env" || fail ".env изменён до отказа"
+  not_logged 'compose up' "контейнеры запущены"
+  # Каталога больше нет, метки нет — всё равно не наше.
+  echo "dir=/no/such/dir" >"$STATE/containers"; refused || fail "захвачены контейнеры удалённого каталога"
+  echo "dir=" >"$STATE/containers"; refused || fail "захвачены контейнеры без каталога"
+}
+t_own_containers() {
+  fresh; run || fail "установка не прошла"
+  ln -s "$work/argus" "$work/link"
+  printf 'dir=%s\n' "$work/argus" "$work/link" >"$STATE/containers"; echo argus_data >"$STATE/volumes_labelled"
+  run || fail "повтор над своей же установкой отклонён"
+}
+t_other_volumes() {
+  fresh; echo argus_clickhouse-data >"$STATE/volumes_labelled"
+  refused || fail "установка поверх томов без .env"
+  said argus_clickhouse-data; [ ! -e "$work/argus" ] || fail "каталог создан до проверки томов"
+  # Имя тома задано в docker-compose.yml, метки проекта нет.
+  fresh; echo custom-data >"$STATE/volumes_other"
+  refused || fail "том с явным именем не замечен"
+  said custom-data; untouched "том с явным именем"
+}
+t_docker_unclear() {
+  fresh; if DOCKER_DOWN=1 run; then fail "Docker не отвечает, а установка пошла"; fi
+  [ ! -e "$work/argus" ] || fail "каталог создан до проверки Docker"
+  if PS_FAIL=1 run; then fail "отказ docker ps принят за «контейнеров нет»"; fi
+  if VOLUME_FAIL=1 run; then fail "отказ docker volume ls принят за «томов нет»"; fi
+  [ ! -e "$work/argus" ] || fail "каталог создан при отказе Docker"
+  if CONFIG_FAIL=1 run; then fail "отказ compose config не замечен"; fi
+  untouched "отказ compose config"
+}
+t_other_demo() {
+  fresh; mkdir "$work/first"; echo "dir=$work/first" >"$STATE/containers"
+  refused --demo || fail "демо захватило соседнее"
+  said "$work/first"; not_logged 'argus quickstart' "демо запущено"
+}
+
+# Находка 2: выбор модуля Wazuh — с настоящим scripts/argus.
+t_wazuh_choice() {
+  fresh; cp -R "$SRC" "$work/argus"; cp scripts/argus "$work/argus/scripts/argus"
+  run || fail "установка не прошла"
+  env_is 'ARGUS_INTEGRATION_WAZUH=0'
+  (cd "$work/argus" && ./scripts/argus init --no-up --with-wazuh >/dev/null)
+  run || fail "повтор не прошёл"
+  env_is 'ARGUS_INTEGRATION_WAZUH=1'; env_is 'COMPOSE_PROFILES=wazuh'
+  sed -i.bak -e 's/^ARGUS_INTEGRATION_WAZUH=.*/ARGUS_INTEGRATION_WAZUH="1"/' -e 's/^COMPOSE_PROFILES=.*/COMPOSE_PROFILES=mcp,wazuh/' "$work/argus/.env"
+  run || fail "повтор не прошёл"
+  env_is 'ARGUS_INTEGRATION_WAZUH=1'; env_is 'COMPOSE_PROFILES=mcp,wazuh'
+}
+
+# Находка 22: готовность всех четырёх сервисов, ошибки pull и up.
+t_readiness() {
+  local pair
+  for pair in "engine $P_ENGINE" "collector $P_COLLECTOR" "web $P_WEB" "caddy $P_CADDY"; do
+    fresh; if DOWN="${pair#* }" run; then fail "${pair% *} не отвечает, а установка успешна"; fi
+    said "not responding: ${pair% *}."
+    if grep -q '^Ready' <<<"$out"; then fail "напечатано Ready без ${pair% *}"; fi
+  done
+  fresh; ARGUS_WAIT=60 DOWN_FIRST=8 run || fail "не дождался медленного запуска"
+  said "Ready: https://localhost:$P_CADDY "
+}
+t_pull_and_up_fail() {
+  fresh; if PULL_FAIL=1 run; then fail "ошибка pull не замечена"; fi
+  not_logged 'compose up' "после неудачного pull запущены контейнеры"
+  if grep -q '^APP_VERSION=' "$work/argus/.env"; then fail "записана версия, образов которой нет"; fi
+  fresh; if UP_FAIL=1 run; then fail "ошибка up не замечена"; fi
+  if grep -q '^Ready' <<<"$out"; then fail "напечатано Ready после ошибки up"; fi
+  fresh; if CLONE_FAIL=1 run; then fail "ошибка скачивания не замечена"; fi
+}
+
+# Находка 23: порты — с учётом переопределений и своих контейнеров.
+t_ports_tcp() {
+  fresh; listen tcp "$P_WEB"
+  refused || fail "занятый порт не замечен"
+  said "ports in use: $P_WEB/tcp"; untouched "занятый порт"
+  # Тот же порт держит эта же установка.
+  cp "$SRC/.env.example" "$work/argus/.env"
+  echo "127.0.0.1:$P_WEB->3000/tcp" >"$STATE/published"
+  run || fail "свой же порт принят за чужой"
+}
+t_ports_udp() {
+  fresh; listen udp "$P_UDP"
+  refused || fail "занятый порт UDP не замечен"
+  said "ports in use: $P_UDP/udp"; untouched "занятый порт UDP"
+}
+
+# Находка 24: версия в .env.
+t_version_saved() {
+  fresh; run || fail "установка не прошла"; env_is 'APP_VERSION=1.2.3'
+  # Код в каталоге сменили руками: сам скрипт версию не меняет.
+  echo 1.2.4 >"$work/argus/VERSION"
+  refused || fail "установка молча обновлена"
+  env_is 'APP_VERSION=1.2.3'; not_logged 'compose up' "контейнеры пересозданы"
+  fresh; APP_VERSION=custom run || fail "версия из окружения не принята"
+  logged 'compose up -d --no-build APP_VERSION=custom' "версия из окружения не сильнее"
+  if grep -q '^APP_VERSION=' "$work/argus/.env"; then fail "разовая версия записана в .env"; fi
+}
+t_version_source_checkout() {
+  fresh; cp -R "$SRC" "$work/argus"
+  (cd "$work/argus" && printf '.env\n' >.gitignore && "$REAL_GIT" init -q && "$REAL_GIT" add . &&
+    "$REAL_GIT" -c user.name=t -c user.email=t@example.org commit -qm 1 && "$REAL_GIT" tag v1.2.3 &&
+    "$REAL_GIT" -c user.name=t -c user.email=t@example.org commit -q --allow-empty -m 2)
+  run || fail "установка из рабочей копии не прошла"
+  if grep -q '^APP_VERSION=' "$work/argus/.env"; then fail "рабочая копия разработчика закреплена за выпуском"; fi
+  (cd "$work/argus" && "$REAL_GIT" checkout -q v1.2.3)
+  run || fail "установка из копии на теге не прошла"
+  env_is 'APP_VERSION=1.2.3'
+}
+
+# Находки 27 и 29: права.
+t_secret_modes() {
+  fresh; run --host siem.example.org || fail "установка не прошла"
+  [ -s "$STATE/modes" ] || fail "права временного файла не проверены"
+  if grep -vq '^-rw-------' "$STATE/modes"; then fail "временный файл с секретами открыт: $(sort -u "$STATE/modes")"; fi
+  case "$(ls -l "$work/argus/.env")" in -rw-------*) ;; *) fail ".env открыт" ;; esac
+  [ -z "$(find "$work/argus" -name '.env.tmp*')" ] || fail "остался временный файл"
+}
+t_umask() {
+  fresh; umask 077; run || fail "установка не прошла"
+  case "$(ls -ld "$work/argus")" in drwxr-xr-x*) ;; *) fail "каталог не прочтут контейнеры" ;; esac
+  case "$(ls -l "$work/argus/docker-compose.yml")" in -rw-r--r--*) ;; *) fail "файлы не прочтут контейнеры" ;; esac
+  case "$(ls -l "$work/argus/.env")" in -rw-------*) ;; *) fail ".env открыт" ;; esac
+}
 
 [ -x "$root/install.sh" ] || { echo "install.sh не исполняемый" >&2; exit 1; }
-
-fresh; run --demo || fail "демо не поставлено"
-logged '--branch v1.2.3 -- https://github.com/k1dory/argus argus' "взят не последний выпуск"
-logged 'argus quickstart' "демо не запущено"
-run --demo || fail "повторный запуск не прошёл"
-if grep -q '^git' "$LOG"; then fail "готовый каталог скачан заново"; fi
-if run --demo --version v9.9.9; then fail "готовая установка молча сменила версию"; fi
-
-fresh; run --host siem.example.org || fail "обычная установка не прошла"
-logged 'argus init --no-up --without-wazuh' "нет init"
-logged 'compose up -d --no-build APP_VERSION=1.2.3' "образы не той версии"
-if grep -q quickstart "$LOG"; then fail "вместе с обычной установкой запущено демо"; fi
-grep -qx 'CONSOLE_HOST=siem.example.org' "$work/argus/.env" || fail "имя консоли не записано"
-grep -qx 'ARGUS_IMAGE_PREFIX=ghcr.io/k1dory/argus' "$work/argus/.env" || fail "реестр не записан"
-grep -q 'secret-pass' <<<"$out" || fail "пароль не показан"
-run || fail "повтор обычной установки не прошёл"
-grep -qx 'CONSOLE_HOST=siem.example.org' "$work/argus/.env" || fail "повтор затёр имя консоли"
-
-fresh; run || fail "обычная установка без --host не прошла"
-grep -qx 'CONSOLE_HOST=localhost' "$work/argus/.env" || fail "по умолчанию не localhost"
-echo 'ARGUS_QUICKSTART=1' >>"$work/argus/.env"
-if run; then fail "обычная установка встала поверх демо"; fi
-
-fresh; mkdir "$work/argus"; echo mine >"$work/argus/file"
-if run; then fail "занят чужой каталог"; fi
-[ "$(cat "$work/argus/file")" = mine ] || fail "чужой каталог изменён"
-fresh; if DOCKER_DOWN=1 run; then fail "Docker не отвечает, а установка пошла"; fi
-[ ! -e "$work/argus" ] || fail "каталог создан до проверки Docker"
-if run --host 'a b;c'; then fail "принято неверное имя"; fi
-if run --demo --host siem.example.org; then fail "--host принят вместе с --demo"; fi
-
-# Из копии репозитория — без скачивания.
-cp install.sh "$SRC/install.sh"; : >"$LOG"
-out="$("$SRC/install.sh" --demo 2>&1)" || fail "запуск из копии не прошёл"
-if grep -q '^git' "$LOG"; then fail "из копии репозитория пошло скачивание"; fi
-logged 'argus quickstart' "из копии демо не запущено"
+[ $# -gt 0 ] || while read -r _ _ t; do case "$t" in t_*) set -- "$@" "$t" ;; esac; done < <(declare -F)
+failed=""
+for t in "$@"; do
+  set +e; (set -e; "$t"); rc=$?; set -e   # внутри if set -e не действует
+  if [ "$rc" = 0 ]; then echo "ok   $t"; else echo "FAIL $t"; failed="$failed $t"; fi
+done
+[ -z "$failed" ] || { echo "FAIL install:$failed" >&2; exit 1; }
 echo "PASS install"

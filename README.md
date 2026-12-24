@@ -27,7 +27,7 @@ curl -fsSL https://raw.githubusercontent.com/k1dory/argus/main/install.sh | bash
 curl -fsSL https://raw.githubusercontent.com/k1dory/argus/main/install.sh | bash -s -- --host siem.example.org
 ```
 
-The script downloads the latest release into `./argus`. It does not use sudo or install Docker.
+The script downloads the latest release into `./argus`. It does not use sudo, install Docker, or touch another ARGUS on the same machine.
 To start the demo by hand: `git clone https://github.com/k1dory/argus && cd argus && ./scripts/argus quickstart`.
 
 The demo pulls prebuilt images (or builds them in a few minutes if there are none for this code or CPU), replays the simulated attack from the video, and prints the URL and password.
@@ -99,7 +99,21 @@ Test it against recorded events: `./scripts/argus rules test --replay events.ndj
 
 ## Run it for real
 
-`./scripts/argus init` creates `.env` with its own secrets, and `make deploy` installs the signed images.
+Take the latest release, create `.env` with its own secrets, and install the release images. `make deploy`
+checks their signatures first; you need [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) and make.
+
+```sh
+git clone https://github.com/k1dory/argus && cd argus
+git checkout "$(git describe --tags --abbrev=0)"
+./scripts/argus init --no-up
+printf '%s\n' ARGUS_IMAGE_PREFIX=ghcr.io/k1dory/argus COSIGN_PUBKEY=./cosign.pub >>.env
+# set CONSOLE_HOST in .env to the name you will open the console at
+make deploy
+```
+
+`install.sh` uses the same images but does not check signatures. To upgrade either installation, make a backup and run
+`./scripts/argus upgrade vX.Y.Z`; releases up to 1.0.0-rc48 need [one extra step](docs/manual.md#обновление).
+
 This is a 1.0 release candidate. The [pre-deployment checklist](docs/manual.md#прод-чек-лист-перед-выкаткой)
 and the [Ansible role](deploy/ansible/README.md) docs are in Russian.
 

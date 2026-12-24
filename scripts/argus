@@ -8,6 +8,7 @@
 #   argus rules sigma [core|core+|core++|all]  → правила SigmaHQ в rules.d/sigma (обновить — та же команда)
 #   argus replay FILE.ndjson                   → залить события в коллектор
 #   argus status                               → здоровье сервисов
+#   argus upgrade vX.Y.Z [--yes]               → перейти на выпуск; сначала ./scripts/backup.sh
 # Модуль Wazuh (shipper, policyd, страницы «Управление»/SCA) включается
 # --with-wazuh: в .env пишутся ARGUS_INTEGRATION_WAZUH=1 и COMPOSE_PROFILES=wazuh;
 # без флага в терминале задаётся вопрос, не в терминале — модуль выключен.
@@ -15,27 +16,38 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-usage() { sed -n '2,13p' "$0"; exit 2; }
+usage() { sed -n '2,14p' "$0"; exit 2; }
 
-# set_var KEY VALUE — заменить первую строку KEY= или #KEY= в .env, иначе дописать.
-# Значение — без спецсимволов awk (0/1, имена профилей через запятую).
+# rewrite_env AWK… — прогнать .env через awk и заменить. Временный файл с секретами — сразу 0600 (mktemp).
+rewrite_env() {
+  local tmp
+  tmp="$(mktemp .env.tmp.XXXXXX)" || return 1
+  if awk "$@" >"$tmp" && mv -f "$tmp" .env; then return 0; fi
+  rm -f "$tmp"
+  return 1
+}
+
 # comment_var — закомментировать строку KEY=… в .env (значение сохраняется для ручного включения).
 comment_var() {
-  local key="$1"
-  if grep -qE "^${key}=" .env; then
-    awk -v k="$key" '{ if ($0 ~ "^" k "=") print "#" $0; else print }' .env >.env.tmp
-    mv .env.tmp .env
+  if grep -qE "^$1=" .env; then
+    rewrite_env -v k="$1" '{ if (index($0, k "=") == 1) print "#" $0; else print }' .env
   fi
 }
 
+# set_var KEY VALUE — заменить KEY= в .env, иначе первую строку #KEY=, иначе дописать.
+# Значение идёт через окружение, а не argv: там бывают секреты.
 set_var() {
-  local key="$1" val="$2"
-  if grep -qE "^#?${key}=" .env; then
-    awk -v k="$key" -v v="$val" 'BEGIN{done=0} { if (!done && ($0 ~ "^#?" k "=")) { print k "=" v; done=1 } else print }' .env >.env.tmp
-    mv .env.tmp .env
-  else
-    printf '%s=%s\n' "$key" "$val" >>.env
-  fi
+  V="$2" rewrite_env -v k="$1" '
+    BEGIN { v = ENVIRON["V"] }
+    NR == FNR { if (index($0, k "=") == 1) live = 1; next }
+    index($0, (live ? "" : "#") k "=") == 1 { if (!d) print k "=" v; else if (!live) print; d = 1; next }
+    { print }
+    END { if (!d) print k "=" v }' .env .env
+}
+
+# env_get KEY — значение из .env без комментария и кавычек; при повторах — последнее, как у compose.
+env_get() {
+  sed -n "s/^$1=//p" .env | tail -1 | sed -e 's/[[:space:]]#.*$//' -e 's/^#.*$//' -e 's/[[:space:]]*$//' -e "s/^[\"']//" -e "s/[\"']\$//"
 }
 
 # Язык новой установки: ARGUS_LANG из окружения, иначе язык системы.
@@ -88,6 +100,10 @@ engine() {
     done
     if [ -n "$user" ] && [ -d "$user" ]; then user="$(cd "$user" && pwd)"; else user=""; fi
   fi
+  # Образы называются по VERSION (make up, make deploy); без версии compose искал бы :dev.
+  if [ -z "${APP_VERSION:-}" ] && [ -f VERSION ] && { [ ! -f .env ] || [ -z "$(env_get APP_VERSION)" ]; }; then
+    APP_VERSION="$(cat VERSION)"; export APP_VERSION
+  fi
   if command -v go >/dev/null 2>&1; then
     if [ -n "$user" ]; then export RULES_USER_DIR="$user"; fi
     (cd engine && RULES_DIR="$ROOT/rules" ARGUS_SHIPPED_DIR="${ARGUS_SHIPPED_DIR:-$ROOT}" go run ./cmd/engine "$@")
@@ -106,9 +122,7 @@ engine() {
 # Секрет в .env: если переменная задана непустым значением, отличным от
 # заглушки change-me* — не трогаем (пароль «argus-…» может быть настоящим:
 # генерировать поверх него — молча сломать доступ); закомментированную или
-# пустую строку заменяем; иначе дописываем. Значения не попадают в argv
-# внешних команд: sed получает их через переменную окружения не нужно —
-# пишем python-free, чистым bash.
+# пустую строку заменяем; иначе дописываем.
 gen_secret() { openssl rand -hex 24; }
 ensure_secret() {
   local key="$1" val cur
@@ -118,13 +132,7 @@ ensure_secret() {
     *) return 0 ;;
   esac
   val=$(gen_secret)
-  if grep -qE "^#?${key}=" .env; then
-    # заменяем первую строку KEY= или #KEY= (значение без спецсимволов: hex)
-    awk -v k="$key" -v v="$val" 'BEGIN{done=0} { if (!done && ($0 ~ "^#?" k "=")) { print k "=" v; done=1 } else print }' .env >.env.tmp
-    mv .env.tmp .env
-  else
-    printf '%s=%s\n' "$key" "$val" >>.env
-  fi
+  set_var "$key" "$val"
   echo "init: $key сгенерирован"
 }
 
@@ -169,6 +177,137 @@ with zipfile.ZipFile(sys.argv[1]) as z:
   say "rules sigma: $version, набор $set — $n правил в $root/sigma; движок подхватит их сам" "rules sigma: $version, set $set: $n rules in $root/sigma. The engine picks them up on its own"
 }
 
+# not_ready — через пробел сервисы, которые не отвечают на своём опубликованном порту.
+not_ready() {
+  local name port scheme path addr ip out=""
+  while read -r name port scheme path; do
+    addr="$(docker compose port "$name" "$port" </dev/null 2>/dev/null | head -1)" || addr=""
+    ip="${addr%:*}"; port="${addr##*:}"
+    case "$ip" in ""|0.0.0.0|::|"[::]") ip=127.0.0.1 ;; esac
+    if [ -z "$port" ] || ! curl -kfsS --noproxy '*' --max-time 3 --resolve "localhost:$port:$ip" \
+      -o /dev/null "$scheme://localhost:$port$path" </dev/null 2>/dev/null; then out="$out $name"; fi
+  done <<'TXT'
+engine 8090 http /healthz
+collector 8088 http /healthz
+web 3000 http /api/version
+caddy 8443 https /api/version
+TXT
+  printf '%s' "${out# }"
+}
+
+# older_than TAG VERSION — выпуск TAG старше VERSION. Непонятную версию (своя метка) не сравниваем.
+older_than() {
+  python3 -I -c '
+import re, sys
+def key(v):
+    m = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)(?:-(.+))?", v)
+    if not m:
+        return None
+    pre = [(0, int(x), "") if x.isdigit() else (1, 0, x) for x in re.findall(r"\d+|[A-Za-z]+", m[4] or "")]
+    return [int(m[1]), int(m[2]), int(m[3])], m[4] is None, pre
+new, cur = key(sys.argv[1]), key(sys.argv[2])
+sys.exit(0 if new and cur and new < cur else 1)' "$1" "$2"
+}
+
+# Подписи образов этой версии ключом COSIGN_PUBKEY, как в make verify-images.
+verify_signatures() {
+  local key="$1" prefix="$2" images img
+  if [ -z "$key" ]; then
+    say "upgrade: COSIGN_PUBKEY не задан — подписи образов не проверяются" "upgrade: COSIGN_PUBKEY is not set, image signatures are not verified" >&2
+    return 0
+  fi
+  images="$(docker compose config --images </dev/null)" || return 1
+  images="$(grep -F -- "$prefix/" <<<"$images" | sort -u)" || return 1
+  while IFS= read -r img; do
+    cosign verify --key "$key" "$img" </dev/null >/dev/null ||
+      { say "upgrade: подпись $img не прошла" "upgrade: signature check failed for $img" >&2; return 1; }
+  done <<<"$images"
+}
+
+# Всё, что можно отменить: контейнеры ещё прежние.
+upgrade_prepare() {
+  "$ROOT/scripts/argus" init --no-up </dev/null >/dev/null &&
+    verify_signatures "$1" "$2" &&
+    docker compose pull --quiet </dev/null
+}
+
+upgrade_stack() {
+  local tag="" yes=0 lang prefix key cur back dirty c answer down end depth=()
+  lang="$(install_lang)"
+  stop() { say "upgrade: $1" "upgrade: $2" >&2; exit 1; }
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --yes) yes=1 ;;
+      -*) usage ;;
+      *) [ -z "$tag" ] || usage; tag="$1" ;;
+    esac
+    shift
+  done
+  [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || usage
+  for c in git docker curl python3; do
+    command -v "$c" >/dev/null || stop "нужен $c" "$c is required"
+  done
+  [ -f .env ] || stop "нет .env — здесь ничего не установлено" "there is no .env, nothing is installed here"
+  [ -e .git ] || stop "это не копия репозитория git" "this is not a git checkout"
+  [ "$(env_get ARGUS_QUICKSTART)" != 1 ] ||
+    stop "это демо; удалите его и поставьте новое" "this is the demo; remove it and install a new one"
+  prefix="${ARGUS_IMAGE_PREFIX:-$(env_get ARGUS_IMAGE_PREFIX)}"
+  [ -n "$prefix" ] || stop "установка собрана из исходников (ARGUS_IMAGE_PREFIX пуст): git checkout $tag && make up" \
+    "this installation is built from source (ARGUS_IMAGE_PREFIX is empty): git checkout $tag && make up"
+  key="${COSIGN_PUBKEY:-$(env_get COSIGN_PUBKEY)}"
+  [ -z "$key" ] || command -v cosign >/dev/null || stop "COSIGN_PUBKEY задан, а cosign не установлен" "COSIGN_PUBKEY is set but cosign is not installed"
+  dirty="$(git status --porcelain --untracked-files=no)" || stop "git status не сработал" "git status failed"
+  [ -z "$dirty" ] || stop "в копии есть свои правки, обновление их затронет:
+$dirty
+Перенесите их (cmdb.yml и identities.yml — в свои файлы, пути в ARGUS_CMDB_FILE и ARGUS_IDENTITIES_FILE) и верните исходные файлы." \
+    "the checkout has local changes that the upgrade would touch:
+$dirty
+Move them away (cmdb.yml and identities.yml: into your own files, with the paths in ARGUS_CMDB_FILE and ARGUS_IDENTITIES_FILE) and restore the original files."
+  for cur in "$(cat VERSION)" "$(env_get APP_VERSION)"; do
+    if older_than "$tag" "$cur"; then
+      stop "$tag старше установленной $cur. Миграции базы необратимы: вернуться можно только на резервную копию" \
+        "$tag is older than the installed $cur. Database migrations cannot be undone: going back needs a backup"
+    fi
+  done
+  if ! git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+    if [ "$(git rev-parse --is-shallow-repository)" = true ]; then depth=(--depth 1); fi
+    git fetch -q ${depth[@]+"${depth[@]}"} origin "refs/tags/$tag:refs/tags/$tag" </dev/null ||
+      stop "выпуск $tag не скачан" "could not download release $tag"
+  fi
+  [ "$(git show "$tag:VERSION")" = "${tag#v}" ] || stop "в $tag другая VERSION" "VERSION in $tag does not match the tag"
+
+  say "Обновление $(cat VERSION) → ${tag#v}. Сначала сделайте резервную копию: ./scripts/backup.sh
+Миграции базы необратимы: вернуться на прежнюю версию можно только с этой копией." \
+    "Upgrade $(cat VERSION) → ${tag#v}. Make a backup first: ./scripts/backup.sh
+Database migrations cannot be undone: going back to the previous version needs that backup."
+  if [ "$yes" = 0 ]; then
+    [ -t 0 ] || stop "подтвердите, что копия есть: --yes" "confirm that you have a backup: --yes"
+    say "Копия есть, продолжать? [y/N]" "Backup done, continue? [y/N]"
+    read -r answer || answer=""
+    case "$answer" in y|Y|yes|YES|д|Д|да|Да) ;; *) exit 1 ;; esac
+  fi
+
+  back="$(git symbolic-ref -q --short HEAD || git rev-parse HEAD)"
+  # umask: файлы копии читают контейнеры под другими пользователями.
+  (umask 022; git checkout -q --detach "$tag" --) || stop "git checkout $tag не сработал" "git checkout $tag failed"
+  APP_VERSION="${tag#v}"; export APP_VERSION
+  if ! upgrade_prepare "$key" "$prefix"; then
+    (umask 022; git checkout -q "$back" --) || stop "вернуть прежний код не удалось: git checkout $back" "could not restore the previous code: git checkout $back"
+    stop "образы $tag не получены; код возвращён, контейнеры не тронуты" "could not get the $tag images; the code is restored and the containers were not touched"
+  fi
+  set_var APP_VERSION "$APP_VERSION"
+  # --force-recreate: контейнер держит прежний файл конфигурации, если git его заменил.
+  docker compose up -d --no-build --force-recreate </dev/null ||
+    stop "контейнеры не запустились: docker compose ps -a, docker compose logs migrator. После исправления повторите ту же команду" \
+      "the containers did not start: docker compose ps -a, docker compose logs migrator. Fix the cause and run the same command again"
+  end=$((SECONDS + ${ARGUS_WAIT:-180}))
+  while down="$(not_ready)"; [ -n "$down" ]; do
+    [ "$SECONDS" -lt "$end" ] || stop "не отвечают: $down. Смотрите docker compose logs $down" "not responding: $down. See docker compose logs $down"
+    sleep 2
+  done
+  say "Готово: ARGUS $APP_VERSION" "Ready: ARGUS $APP_VERSION"
+}
+
 case "${1:-}" in
   init)
     shift
@@ -208,11 +347,13 @@ case "${1:-}" in
         printf 'init: подключить модуль Wazuh (shipper alerts.json, policyd SCA, страницы «Управление»)? [y/N] '
         read -r answer || answer=""
         case "$answer" in y|Y|yes|YES|д|Д|да|Да) wazuh=1 ;; *) wazuh=0 ;; esac
-      else
+      elif [ "$fresh" = 1 ]; then
         wazuh=0
       fi
     fi
-    if [ "$wazuh" = 1 ]; then
+    if [ -z "$wazuh" ]; then
+      echo "init: настройки модуля Wazuh в .env не изменены (--with-wazuh / --without-wazuh — включить или выключить)"
+    elif [ "$wazuh" = 1 ]; then
       set_var ARGUS_INTEGRATION_WAZUH 1
       set_var COMPOSE_PROFILES "$(profiles_with wazuh)"
       # Пароль API менеджера Wazuh сгенерировать нельзя (он задаётся на менеджере),
@@ -304,6 +445,7 @@ case "${1:-}" in
       say "→ нет готовых образов этого кода под $arch: ${build[*]} — собираю из исходников, это несколько минут" "→ no prebuilt images of this code for $arch: ${build[*]}. Building from source, this takes a few minutes"
       docker compose build --quiet "${build[@]}"
     fi
+    if [ -n "$(env_get APP_VERSION)" ]; then set_var APP_VERSION "$APP_VERSION"; fi
     docker compose up -d
     say "→ жду консоль и движок" "→ waiting for the console and the engine"
     ready=0
@@ -411,6 +553,15 @@ PY
         -H "Content-Type: application/x-ndjson" --data-binary "@${f:-$2}"
     fi
     echo
+    ;;
+  upgrade)
+    shift
+    upgrade_stack "$@"
+    exit 0   # файл скрипта уже другой — дальше не читаем
+    ;;
+  pin)
+    # Для Makefile: версия в .env, чтобы и простые команды docker compose брали эти образы.
+    if [ -n "${2:-}" ] && [ -f .env ]; then set_var APP_VERSION "$2"; fi
     ;;
   status)
     # ClickHouse наружу не публикуется (сеть data — internal): его состояние — из compose ps.
