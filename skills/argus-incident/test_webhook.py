@@ -396,6 +396,25 @@ class Process(Base):
                 p.send_signal(signal.SIGTERM)
                 self.assertEqual(p.wait(20), 0)
 
+    def test_signals_stop_an_idle_receiver(self):
+        for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            with self.subTest(sig):
+                p = self.run_receiver(NOTE)
+                self.ready()
+                p.send_signal(sig)
+                self.assertEqual(p.wait(10), 0)
+
+    def test_signal_delivered_to_another_thread(self):
+        # The system may pick any thread. The main one must wake up all the same.
+        code = ("import os, signal, sys, threading, time; import webhook\n"
+                "def other(): time.sleep(1); signal.pthread_kill(threading.get_ident(), signal.SIGTERM); time.sleep(30)\n"
+                "threading.Thread(target=other, daemon=True).start(); webhook.main()")
+        p = subprocess.Popen([sys.executable, "-B", "-c", code, "--listen", "127.0.0.1:0", "--dir", str(self.dir), "--", *self.argv(NOTE)],
+                             cwd=HERE, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, env=dict(os.environ, ARGUS_WEBHOOK_SECRET=SECRET))
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        self.assertEqual(p.wait(15), 0)
+
     def test_stubborn_agent_is_killed(self):
         p = self.run_receiver(NOTE + "import signal; signal.signal(signal.SIGTERM, lambda *_: note('asked')); note(str(os.getpid()))\n"
                                      "while True: time.sleep(1)")

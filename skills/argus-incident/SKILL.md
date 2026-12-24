@@ -113,8 +113,8 @@ python3 <this skill's directory>/render.py argus-reports/INC-12/report.json
 ```
 
 It writes `incident.html` and `postmortem.md` beside the JSON; earlier ones move to `previous/`. If it
-rejects the file, it lists every problem: fix the JSON, never the output. Before you answer, compare each step's time, host and
-numbers with the tool answers once more.
+rejects the file, it lists every problem: fix the JSON, never the output. Before you answer, compare
+each step's time, host and numbers with the tool answers once more.
 
 If it says that it is waiting for the human decision, the incident is in blind review. Tell the user
 only that, and that `STATUS.txt` holds the command to run after the incident is closed. Do not state

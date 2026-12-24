@@ -916,7 +916,8 @@ analyst:
     ...
 ```
 
-До 8 КБ. Инструкцию видит человек в карточке и читает агент (`get_instruction`,
+До 8 КБ: более длинная инструкция не применяется, движок пишет предупреждение в журнал, а само правило
+работает. Инструкцию видит человек в карточке и читает агент (`get_instruction`,
 `GET /api/incidents/{id}/triage`). Версия — хеш текста: вывод по устаревшей версии консоль
 отклоняет (409 `instruction_changed`). Инструкции есть у `lsass-access`, `lateral-smb`,
 `rbac-escalation`, `dns-tunnel` и `host-ssh-bruteforce`. В файле формата Sigma блока `analyst` нет,
@@ -1138,6 +1139,9 @@ make mcp                                   # → bin/argus-mcp
 ARGUS_URL=https://localhost:8443 ARGUS_INSECURE_TLS=1 ARGUS_API_TOKEN=... bin/argus-mcp   # stdio
 APP_VERSION=$(cat VERSION) docker compose --profile mcp up -d mcp     # Streamable HTTP на 127.0.0.1:18095
 ```
+
+`ARGUS_URL` — конечный адрес консоли: перенаправления (например, с http на https) `argus-mcp` не выполняет.
+Прокси с единым входом перед консолью должен пропускать `/api/*` с заголовком `Authorization`.
 
 По HTTP сервер требует `Authorization: Bearer <ARGUS_MCP_HTTP_TOKEN>` — отдельный токен
 (≥32 символов, не равный `ARGUS_API_TOKEN`; без него в режиме `-http` сервер не стартует)
