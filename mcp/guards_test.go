@@ -292,6 +292,7 @@ func TestRefusalDoesNotRevealName(t *testing.T) {
 		"эхо запроса от прокси": {502, "", "консоль ответила 502"},
 		"страница с именем":     {403, "<p>blocked: " + name + "</p>", "консоль ответила 403"},
 		"имя в detail":          {409, `{"error":"incident_closed","detail":"закрыл ` + name + `"}`, "инцидент уже завершён"},
+		"повтор прогона":        {409, `{"error":"already_tried","detail":"` + name + `"}`, "инцидент уже разобран по этой версии инструкции"},
 		"имя в problems": {422, `{"error":"invalid_verdict","detail":"` + name + `","problems":["summary: ` + name + `","` + name + `: неизвестное поле","checks[3].check: ` + name + `"]}`,
 			"исправьте поля; summary: текст от 1 до 2000 символов; checks[3].check: текст от 1 до 300 символов"},
 		"имя в коде": {400, `{"error":"` + name + `","detail":"x"}`, "консоль ответила 400"},
