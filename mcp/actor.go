@@ -61,7 +61,8 @@ var (
 		return s
 	}()
 	actorShape = redact.Shape{
-		"person":  redact.Shape{"person_id": redact.Leaf, "display": redact.Leaf, "kind": redact.Leaf, "team": redact.Leaf, "note": redact.Leaf},
+		"person": redact.Shape{"person_id": redact.Leaf, "display": redact.Leaf, "kind": redact.Leaf, "team": redact.Leaf, "note": redact.Leaf},
+		// hold и policy алиаса не отдаются: удержание (алиас не участвует в подсчётах) видно по confidence < 0.5.
 		"aliases": redact.Shape{"kind": redact.Leaf, "value": redact.Leaf, "valid_from": redact.Leaf, "valid_to": redact.Leaf, "source": redact.Leaf, "confidence": redact.Leaf},
 		"range":   redact.Shape{"from": redact.Leaf, "to": redact.Leaf, "key": redact.Leaf},
 		"summary": redact.Shape{
