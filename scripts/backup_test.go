@@ -34,11 +34,15 @@ case "$1 $2" in
 "compose config") echo '{"name":"argus"}'; exit 0 ;;
 "volume inspect") case "$*" in *device*) echo "$FAKE_STAGING" ;; *) echo /nonexistent ;; esac; exit 0 ;;
 "compose cp")
+  # Каталог назначения закрыт, пока у архива права контейнера.
+  case "$(ls -ld "$(dirname "$4")")" in drwx------*) ;; *) echo "leak: cp в открытый каталог $4" >>"$FAKE_LOG" ;; esac
   src="$FAKE_STAGING/${3##*/}"; free=$((FAKE_CAP - $(used_dst)))
   if [ -n "${FAKE_CP_FAIL:-}" ] || [ "$(size "$src")" -gt "$free" ]; then
     head -c 1000 "$src" >"$4"; echo "no space left on device" >&2; exit 1
   fi
-  cp "$src" "$4"; exit 0 ;;
+  cp "$src" "$4"; chmod 640 "$4"
+  if [ -n "${FAKE_KILL_AFTER_CP:-}" ]; then kill -9 "$PPID"; fi
+  exit 0 ;; # права из контейнера, umask не действует
 "run --rm")
   case "$*" in
   *" du -sk "*) echo "$(( ${FAKE_VOL_BYTES:-0} / 1024 ))	/v"; [ -n "${FAKE_DU_FAIL:-}" ] && exit 1 ;;
@@ -84,6 +88,14 @@ if [ -L "$p" ] && [ -z "$deref" ]; then echo "$stg"; exit 0; fi
 if [ "$p" = "$FAKE_STAGING" ]; then echo "$stg"; else echo 1; fi
 `
 
+// Архив выходит из закрытого каталога только с правами 600.
+const fakeMv = `#!/usr/bin/env bash
+for p; do case "$p" in
+*/.staging-*.zip) case "$(ls -l "$p")" in -rw-------*) ;; *) echo "leak: mv до chmod $p" >>"$FAKE_LOG" ;; esac ;;
+esac; done
+exec /bin/mv "$@"
+`
+
 const fakeDate = `#!/usr/bin/env bash
 if [ -n "${FAKE_DATE:-}" ]; then echo "$FAKE_DATE"; else exec /bin/date "$@"; fi
 `
@@ -117,7 +129,7 @@ func newBackupEnv(t *testing.T, dotenv string) *backupEnv {
 	// Копия в свой корень: скрипт делает cd в родителя scripts/ и читает .env оттуда.
 	e.write(t, filepath.Join(e.root, "scripts", "backup.sh"), string(src), 0o755)
 	for name, body := range map[string]string{"docker": fakeDocker, "df": fakeDF, "stat": fakeStat,
-		"date": fakeDate, "find": fakeFind, "logger": "#!/bin/sh\nexit 0\n"} {
+		"date": fakeDate, "find": fakeFind, "mv": fakeMv, "logger": "#!/bin/sh\nexit 0\n"} {
 		e.write(t, filepath.Join(e.bin, name), body, 0o755)
 	}
 	e.write(t, filepath.Join(e.root, ".env"), "CLICKHOUSE_PASSWORD=x\n"+dotenv, 0o600)
@@ -546,4 +558,154 @@ func TestBackupVolumeEstimateFailureStopsEarly(t *testing.T) {
 			t.Fatalf("набор %s удалён при ошибке оценки\n%s", s, out)
 		}
 	}
+}
+
+// В архиве весь журнал событий: права контейнера (640) на хост не переносим.
+func TestBackupArchivePrivate(t *testing.T) {
+	e := newBackupEnv(t, "")
+	out, err := e.run(t, 200*mb, 2*mb, 2*mb)
+	if err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	if log := e.dockerLog(t); strings.Contains(log, "leak:") {
+		t.Errorf("архив доступен до сужения прав:\n%s", log)
+	}
+	wantNoStaging(t, e)
+	files, err := filepath.Glob(filepath.Join(e.dir, "argus-*"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("нет набора: %v\n%s", err, out)
+	}
+	for _, f := range files {
+		st, err := os.Stat(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Mode().Perm() != 0o600 {
+			t.Errorf("%s: права %o, нужны 600", filepath.Base(f), st.Mode().Perm())
+		}
+	}
+}
+
+func stagingDirs(t *testing.T, e *backupEnv) []string {
+	t.Helper()
+	dirs, err := filepath.Glob(filepath.Join(e.dir, ".staging-*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dirs
+}
+
+func wantNoStaging(t *testing.T, e *backupEnv) {
+	t.Helper()
+	if d := stagingDirs(t, e); len(d) != 0 {
+		t.Fatalf("остался временный каталог: %v", d)
+	}
+}
+
+func TestBackupStagingRemovedOnFailure(t *testing.T) {
+	e := newBackupEnv(t, "")
+	if out, err := e.run(t, 200*mb, 2*mb, 2*mb, "FAKE_CP_FAIL=1"); err == nil {
+		t.Fatalf("ожидался отказ:\n%s", out)
+	}
+	if log := e.dockerLog(t); strings.Contains(log, "leak:") {
+		t.Errorf("недописанный архив доступен:\n%s", log)
+	}
+	wantNoStaging(t, e)
+}
+
+// kill -9 после копирования: архив остаётся в закрытом каталоге, набором не
+// считается, следующий запуск каталог убирает.
+func TestBackupKilledDuringCopy(t *testing.T) {
+	e := newBackupEnv(t, "")
+	if out, err := e.run(t, 200*mb, 2*mb, 2*mb, "FAKE_KILL_AFTER_CP=1"); err == nil {
+		t.Fatalf("запуск должен быть убит:\n%s", out)
+	}
+	for _, n := range names(t, e.dir) {
+		if strings.Contains(n, ".zip") {
+			t.Errorf("архив вне закрытого каталога: %s", n)
+		}
+	}
+	dirs := stagingDirs(t, e)
+	if len(dirs) != 1 {
+		t.Fatalf("временный каталог: %v", dirs)
+	}
+	if st, err := os.Stat(dirs[0]); err != nil || st.Mode().Perm() != 0o700 {
+		t.Fatalf("права временного каталога: %v %v", st, err)
+	}
+	// Копия на диске backups остаётся от убитого запуска; имя нового запуска — другое.
+	out, err := e.run(t, 200*mb, 2*mb, 2*mb, "FAKE_DATE=20990101T000000Z")
+	if err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	wantNoStaging(t, e)
+	var set []string
+	for _, n := range names(t, e.dir) {
+		if strings.HasPrefix(n, "argus-20990101T000000Z") {
+			set = append(set, n)
+		}
+	}
+	wantFullNewSet(t, set, out)
+}
+
+// Каталог живого запуска не трогаем: блокировка занята или, без flock, жив процесс.
+// Чужие имена и ссылки не удаляем никогда.
+func TestBackupStaleStagingCleanup(t *testing.T) {
+	dead := exec.Command("true")
+	if err := dead.Run(); err != nil {
+		t.Fatal(err)
+	}
+	const stamp = ".staging-argus-20260101T000000Z."
+	live, gone := stamp+strconv.Itoa(os.Getpid()), stamp+strconv.Itoa(dead.Process.Pid)
+	for _, tc := range []struct {
+		name, flock        string
+		ok, keepLive, keep bool
+	}{
+		{"locked", "#!/bin/sh\nexit 0\n", true, false, false},
+		{"busy", "#!/bin/sh\nexit 1\n", false, true, true},
+		{"no flock", "", true, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newBackupEnv(t, "")
+			for _, d := range []string{live, gone, ".staging-foreign"} {
+				if err := os.Mkdir(filepath.Join(e.dir, d), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				e.write(t, filepath.Join(e.dir, d, "x.zip"), "x", 0o600)
+			}
+			link := stamp + "1"
+			if err := os.Symlink(t.TempDir(), filepath.Join(e.dir, link)); err != nil {
+				t.Fatal(err)
+			}
+			path := e.bin + string(os.PathListSeparator) + os.Getenv("PATH")
+			if tc.flock != "" {
+				e.write(t, filepath.Join(e.bin, "flock"), tc.flock, 0o755)
+			} else {
+				path = pathWithout(t, path, "flock")
+			}
+			out, err := e.run(t, 200*mb, 2*mb, 2*mb, "PATH="+path)
+			if (err == nil) != tc.ok {
+				t.Fatalf("%v %s", err, out)
+			}
+			for n, want := range map[string]bool{live: tc.keepLive, gone: tc.keep, ".staging-foreign": true, link: true} {
+				if e.exists(n) != want {
+					t.Errorf("%s: есть=%v, нужно %v\n%s", n, !want, want, out)
+				}
+			}
+		})
+	}
+}
+
+// Каталог ссылок на все программы PATH, кроме одной.
+func pathWithout(t *testing.T, path, skip string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for _, d := range filepath.SplitList(path) {
+		ents, _ := os.ReadDir(d)
+		for _, x := range ents {
+			if x.Name() != skip {
+				_ = os.Symlink(filepath.Join(d, x.Name()), filepath.Join(dir, x.Name())) // первый в PATH побеждает
+			}
+		}
+	}
+	return dir
 }

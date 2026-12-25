@@ -34,3 +34,6 @@ coverage/
 # набор SigmaHQ (scripts/argus rules sigma)
 /rules.d/sigma/
 /rules.d.sigma.*/
+
+# рабочий каталог scripts/backup_restore_test.sh
+/.restore-test.*/

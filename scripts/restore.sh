@@ -100,6 +100,9 @@ check_empty
 file="restore-$NAME-$$-$RANDOM.zip"
 staged_zip="/var/lib/clickhouse/backups/$file"
 docker compose cp "$base.zip" "clickhouse:$staged_zip"
+# compose cp сохраняет права: архив 0600 сервер (не root) не прочитал бы. Отдаём ему
+# только копию в контейнере; архив на хосте остаётся закрытым.
+docker compose exec -T -u 0 clickhouse sh -ec 'chown clickhouse:clickhouse "$1"; chmod 400 "$1"' sh "$staged_zip"
 echo "restore clickhouse ← $NAME.zip"
 q "RESTORE DATABASE argus FROM Disk('backups', '$file')" >/dev/null
 
