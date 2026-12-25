@@ -603,7 +603,7 @@ class Process(Base):
 
     # Takes 3 s to die, together with a child in its group: long enough for the next receiver to come.
     SLOW = (NOTE + "\ndef bye(*_): time.sleep(3); note('end ' + str(os.getpid())); os._exit(0)\n"
-                   "signal.signal(signal.SIGTERM, bye); note('start ' + str(os.getpid()))\n"
+                   "signal.signal(signal.SIGTERM, bye); note(f'start {{os.getpid()}} {{os.getppid()}}')\n"
                    "while len(open(sys.argv[1]).readlines()) < 3: time.sleep(0.05)\n"
                    "open('report.json', 'w').write({!r}); note('end ' + str(os.getpid()))")
 
@@ -632,8 +632,7 @@ class Process(Base):
         p = self.run_receiver(code)
         self.ready()
         self.assertEqual(post(self.addr, hook()), 202)
-        agent = int(until(self.notes)[0].split()[1])
-        parent = int(subprocess.run(["ps", "-o", "ppid=", "-p", str(agent)], stdout=subprocess.PIPE, check=True).stdout)
+        agent, parent = map(int, until(self.notes)[0].split()[1:])
         p.kill()
         os.kill(parent, signal.SIGKILL)
         p.wait()
@@ -648,11 +647,10 @@ class Process(Base):
 
     def test_everything_gets_sigterm_at_once(self):
         # systemd does this. The agent dies first, but the job is interrupted, not finished.
-        p = self.run_receiver(NOTE + "note(str(os.getpid())); time.sleep(60)")
+        p = self.run_receiver(NOTE + "note(f'{os.getpid()} {os.getppid()}'); time.sleep(60)")
         self.ready()
         self.assertEqual(post(self.addr, hook()), 202)
-        agent = int(until(self.notes)[0])
-        parent = int(subprocess.run(["ps", "-o", "ppid=", "-p", str(agent)], stdout=subprocess.PIPE, check=True).stdout)
+        agent, parent = map(int, until(self.notes)[0].split())
         for pid in (agent, parent, p.pid):
             os.kill(pid, signal.SIGTERM)
         self.assertEqual(p.wait(20), 0)
