@@ -797,10 +797,12 @@ class Process(Base):
 
     def crash(self, target, when):
         """Runs the receiver until it kills itself with SIGKILL at the given call of target."""
-        code = ("import os, signal, sys; sys.argv[0] = 'x'; import render, webhook, supervisor\n"
+        code = ("import os, signal, sys, time; sys.argv[0] = 'x'; import render, webhook, supervisor\n"
                 f"owner, name, when = {target[0]}, {target[1]!r}, {when!r}\nreal, left = getattr(owner, name), [{target[2]}]\n"
-                "def f(*a, **kw):\n    left[0] -= 1\n    if left[0] == 0 and when == 'before': os.kill(os.getpid(), signal.SIGKILL)\n"
-                "    r = real(*a, **kw)\n    if left[0] == 0: os.kill(os.getpid(), signal.SIGKILL)\n    return r\n"
+                # Another thread may still run for a while after the call: this one must not go on.
+                "def die(): os.kill(os.getpid(), signal.SIGKILL); time.sleep(60)\n"
+                "def f(*a, **kw):\n    left[0] -= 1\n    if left[0] == 0 and when == 'before': die()\n"
+                "    r = real(*a, **kw)\n    if left[0] == 0: die()\n    return r\n"
                 "setattr(owner, name, f); webhook.main()")
         with socket.create_server(("127.0.0.1", 0)) as s:
             self.addr = s.getsockname()
@@ -822,7 +824,7 @@ class Process(Base):
         for i, (target, expected) in enumerate(steps):
             for k, when in enumerate(("before", "after")):
                 with self.subTest(target, when=when):
-                    before = len(self.notes())
+                    before, runs = len(self.notes()), len(list(self.reports.glob("INC-7/2*")))
                     p = self.crash(target, when)
                     for attempt in range(20):  # the answer may be lost with the receiver, ARGUS would send it again
                         with contextlib.suppress(OSError, http.client.HTTPException):
@@ -832,11 +834,11 @@ class Process(Base):
                     p = self.run_receiver(NOTE + f"note(inc); open('report.json', 'w').write({report()!r})")
                     self.ready()
                     until(lambda: not self.files("jobs") and not self.files("run"))
-                    want = expected[k] if isinstance(expected, tuple) else expected
-                    self.assertIn(len(self.notes()) - before, want if isinstance(want, tuple) else (want,))
-                    self.assertEqual((self.shown(), len(self.runs()), self.files("bad")), (self.READY, 2 * i + k + 1, []))
                     p.terminate()
                     self.assertEqual(p.wait(20), 0)
+                    want = expected[k] if isinstance(expected, tuple) else expected
+                    self.assertIn(len(self.notes()) - before, want if isinstance(want, tuple) else (want,))
+                    self.assertEqual((self.shown(), len(self.runs()), self.files("bad")), (self.READY, runs + 1, []))
 
     def test_killed_while_the_report_is_built(self):
         self.argus.drip = "body"  # ARGUS never finishes its answer
