@@ -32,6 +32,7 @@ used_stg() { if [ -n "${FAKE_SEPARATE:-}" ]; then size "$FAKE_STAGING"/*; else u
 free_stg() { if [ -n "${FAKE_SEPARATE:-}" ]; then echo $((FAKE_STAGING_CAP - $(used_stg))); else echo $((FAKE_CAP - $(used_dst))); fi; }
 case "$1 $2" in
 "compose config") echo '{"name":"argus"}'; exit 0 ;;
+"volume ls") printf 'argus_%s\n' ${FAKE_VOLUMES:-web-auth shipper-state collector-state}; exit 0 ;;
 "volume inspect") case "$*" in *device*) echo "$FAKE_STAGING" ;; *) echo /nonexistent ;; esac; exit 0 ;;
 "compose cp")
   # Каталог назначения закрыт, пока у архива права контейнера.
@@ -708,4 +709,36 @@ func pathWithout(t *testing.T, path, skip string) string {
 		}
 	}
 	return dir
+}
+
+// Без модуля Wazuh тома shipper-state может не быть: docker run создал бы его безымянно для
+// argus upgrade. backup.sh сначала записывает его как свой; отказ записи копии не мешает.
+func TestBackupClaimsVolumeItCreates(t *testing.T) {
+	for _, claimFails := range []bool{false, true} {
+		e := newBackupEnv(t, "")
+		code := "0"
+		if claimFails {
+			code = "1"
+		}
+		e.write(t, filepath.Join(e.root, "scripts", "argus"), "#!/bin/sh\necho \"argus $*\" >>\"$FAKE_LOG\"\nexit "+code+"\n", 0o755)
+		out, err := e.run(t, 100*mb, 10, 10, "FAKE_VOLUMES=web-auth collector-state")
+		if err != nil {
+			t.Fatalf("копия не создана: %v\n%s", err, out)
+		}
+		log, err := os.ReadFile(e.log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		claim, run := strings.Index(string(log), "argus claim --create argus_shipper-state\n"), strings.Index(string(log), "docker run")
+		if claim < 0 || run < claim {
+			t.Fatalf("том не записан до docker run:\n%s", log)
+		}
+		if claimFails != strings.Contains(out, "--adopt") {
+			t.Fatalf("предупреждение об отметке: %s", out)
+		}
+	}
+	e := newBackupEnv(t, "")
+	if out, err := e.run(t, 100*mb, 10, 10); err != nil || strings.Contains(out, "--adopt") {
+		t.Fatalf("все тома есть, а копия не прошла или просит отметку: %v\n%s", err, out)
+	}
 }

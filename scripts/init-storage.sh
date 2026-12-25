@@ -19,7 +19,15 @@ mk() { # имя тома, каталог
   fi
   docker volume create --driver local --opt type=none --opt o=bind --opt device="$2" "$1" >/dev/null
   echo "том $1 → $2"
+  created="$created $1"
 }
+created=""
 mk "${project}_clickhouse-data" "$base/clickhouse"
 mk "${project}_clickhouse-backups" "$bkp"
+# argus init и install.sh отказываются от существующих томов, если не знают, что они свои.
+if [ -n "$created" ]; then
+  # shellcheck disable=SC2086  # список имён томов
+  "$(cd "$(dirname "$0")" && pwd)/argus" claim $created ||
+    echo "тома не записаны в .argus-install — argus init и install.sh попросят --adopt" >&2
+fi
 echo "готово: теперь make up"

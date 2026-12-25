@@ -188,6 +188,8 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: false
+      # install.sh ставит последний выпуск: тест берёт его настоящие файлы из тега.
+      - run: git fetch --depth 1 origin refs/tags/v1.0.0-rc48:refs/tags/v1.0.0-rc48
       - run: |
           go test -count=1 ./scripts/changelog_release_test.go
           go test -count=1 ./scripts/asn_update_test.go
@@ -200,6 +202,7 @@ jobs:
           bash ./scripts/status_test.sh
           bash ./scripts/sigma_install_test.sh
           bash ./scripts/install_test.sh
+          bash ./scripts/upgrade_test.sh
           go test -count=1 ./.github/workflows/changelog_test.go
           go test -count=1 ./.github/workflows/registry_smoke_regression_test.go
 

@@ -221,6 +221,17 @@ vol_bytes() { # оценка архива тома: размер содержи�
   echo $((kb * 1024 + 1048576))
 }
 
+# Модуль Wazuh выключен — тома shipper-state может не быть. Создаём сами и записываем как свой:
+# docker run создал бы его молча, и следующее обновление приняло бы его за чужой.
+MISSING=()
+HAVE="$(docker volume ls -q)"
+for v in web-auth shipper-state collector-state; do
+  grep -qxF -- "${PROJECT}_$v" <<<"$HAVE" || MISSING+=("${PROJECT}_$v")
+done
+if [ "${#MISSING[@]}" -gt 0 ] && ! "$ROOT/scripts/argus" claim --create "${MISSING[@]}"; then
+  echo "backup: ${MISSING[*]} не записаны в .argus-install; install.sh и argus upgrade могут попросить --adopt" >&2
+fi
+
 # Оценка архива: активные куски базы + 10% и 16 МиБ на метаданные бэкапа и
 # вставки между оценкой и снимком.
 DB="$(num_or_fail "оценка базы" "$(q "SELECT sum(bytes_on_disk) FROM system.parts WHERE database = 'argus' AND active")")"

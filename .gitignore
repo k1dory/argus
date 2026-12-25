@@ -1,6 +1,8 @@
 # build artifacts
 *.log
 .env
+.env.tmp*
+.argus-install*
 backups/
 *.age
 *.enc
