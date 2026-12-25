@@ -20,7 +20,7 @@ cleanup() {
 cd "$WORK"
 mkdir -p scripts run/migrator backups
 cp -R "$ROOT/clickhouse" "$ROOT/docker-compose.yml" .
-cp "$ROOT/scripts/backup.sh" "$ROOT/scripts/restore.sh" "$ROOT/scripts/migrate.sh" scripts/
+cp "$ROOT/scripts/backup.sh" "$ROOT/scripts/restore.sh" "$ROOT/scripts/migrate.sh" "$ROOT/scripts/argus" scripts/
 { cat "$ROOT/.env.dev"; echo "BACKUP_KEY=$(openssl rand -hex 16)"; } >.env
 export BACKUP_DIR="$WORK/backups" BACKUP_RESERVE_MB=0
 REGISTRY_MIRROR="$(sed -n 's/^REGISTRY_MIRROR=//p' .env)"
@@ -32,7 +32,7 @@ trap cleanup EXIT
 fail() { echo "FAIL $*" >&2; exit 1; }
 q() {
   if [ -n "${BREAK_QUERY:-}" ] && [[ $1 == *"$BREAK_QUERY"* ]]; then echo "сбой запроса подставлен тестом" >&2; return 1; fi
-  docker compose exec -T -e CLICKHOUSE_PASSWORD clickhouse clickhouse-client --user argus --query "$1"
+  docker compose exec -T -e CLICKHOUSE_PASSWORD clickhouse clickhouse-client --user argus --query "$1" </dev/null
 }
 mode() { stat -c %a -- "$1" 2>/dev/null || stat -f %Lp -- "$1"; }
 staged() { docker compose exec -T clickhouse ls -A /var/lib/clickhouse/backups; }
@@ -114,5 +114,11 @@ for v in web-auth shipper-state collector-state; do
   [ "$(vol "$v" 'cat /v/state')" = "$v" ] || fail "том $v не восстановлен"
 done
 no_copy "после восстановления"
+# Отметка владельца: восстановленные тома и тома запущенного ClickHouse, каждый с нынешним временем создания.
+MARK="$(sed -nE 's/^volume ([^ ]+) [0-9]+$/\1/p' .argus-install | sort)" || fail "нет .argus-install"
+WANT="$(printf "${COMPOSE_PROJECT_NAME}_%s\n" clickhouse-backups clickhouse-data collector-state shipper-state web-auth)"
+[ "$MARK" = "$WANT" ] || fail "в .argus-install не те тома: $(cat .argus-install)"
+if grep -q '^creating' .argus-install; then fail "в .argus-install осталась незавершённая запись"; fi
+echo "PASS тома записаны в .argus-install"
 [ "$(mode "$ZIP")" = 600 ] || fail "restore.sh изменил права архива: $(mode "$ZIP")"
 echo "PASS данные совпали: таблиц $(grep -Ec '[[:space:]][0-9]+[[:space:]][0-9]+$' <<<"$after"), событий 20000; тома на месте"

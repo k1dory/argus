@@ -89,7 +89,9 @@ set_var() {
 }
 
 # Итоговая конфигурация compose со всеми переопределениями: строки «project ИМЯ»,
-# «volume ИМЯ», «port ПРОТОКОЛ АДРЕС ПОРТ». Чего ещё нет в .env (до init) — заглушки.
+# «volume ИМЯ» — тома служб, которые запустит up (с учётом профилей), «port ПРОТОКОЛ АДРЕС ПОРТ»;
+# «once ИМЯ» — том, который подключают только разовые службы (restart: "no").
+# Чего ещё нет в .env (до init) — заглушки.
 compose_info() {
   local v vars=()
   [ -f .env ] || set -- --env-file .env.example
@@ -103,8 +105,17 @@ try:
 except ValueError:  # причину уже напечатал compose
     sys.exit(1)
 print("project", c["name"])
-for key, v in (c.get("volumes") or {}).items():
-    print("volume", (v or {}).get("name") or c["name"] + "_" + key)
+users = {}
+for s in c["services"].values():
+    for v in s.get("volumes") or []:
+        if v.get("type") == "volume" and v.get("source"):
+            users.setdefault(v["source"], []).append(s.get("restart") == "no")
+for key, once in users.items():
+    default = c["name"] + "_" + key
+    name = ((c.get("volumes") or {}).get(key) or {}).get("name") or default
+    print("volume", name)
+    if all(once) and name == default:
+        print("once", name)
 for s in c["services"].values():
     for p in s.get("ports") or []:
         first, _, last = str(p.get("published") or "").partition("-")
@@ -113,10 +124,11 @@ for s in c["services"].values():
                 print("port", p.get("protocol") or "tcp", p.get("host_ip") or "0.0.0.0", n)'
 }
 
-# read_compose — compose_info в переменные project, volumes и info.
+# read_compose [КЛЮЧ…] — compose_info в переменные project, volumes и info.
+# shellcheck disable=SC2120  # ключ передаёт только argus claim
 read_compose() {
   local v
-  info="$(compose_info)" || die "docker compose не прочитал конфигурацию (сообщение выше). Ничего не изменено" \
+  info="$(compose_info "$@")" || die "docker compose не прочитал конфигурацию (сообщение выше). Ничего не изменено" \
     "docker compose could not read the configuration (see the message above). Nothing was changed"
   project="$(sed -n 's/^project //p' <<<"$info")"
   volumes=()
@@ -171,20 +183,25 @@ existing_volumes() {
   done | sort -u
 }
 
+# epochs — строки «ИМЯ ВРЕМЯ» → «volume ИМЯ СЕКУНДЫ».
+epochs() {
+  python3 -I -c '
+import datetime, re, sys
+for line in sys.stdin:
+    name, _, at = line.strip().partition(" ")
+    try:
+        at = int(datetime.datetime.fromisoformat(re.sub(r"\.\d+", "", at).replace("Z", "+00:00")).timestamp())
+    except ValueError:
+        pass
+    print("volume", name, at)'
+}
+
 # volume_ids — имена томов из stdin → «volume ИМЯ ВРЕМЯ_СОЗДАНИЯ»: пересозданный том — уже другой.
 volume_ids() {
   local v names=()
   while IFS= read -r v; do [ -z "$v" ] || names+=("$v"); done
   [ "${#names[@]}" -gt 0 ] || return 0
-  docker volume inspect --format '{{.Name}} {{.CreatedAt}}' "${names[@]}" </dev/null | python3 -I -c '
-import datetime, sys
-for line in sys.stdin:
-    name, _, at = line.strip().partition(" ")
-    try:
-        at = int(datetime.datetime.fromisoformat(at.replace("Z", "+00:00")).timestamp())
-    except ValueError:
-        pass
-    print("volume", name, at)'
+  docker volume inspect --format '{{.Name}} {{.CreatedAt}}' "${names[@]}" </dev/null | epochs
 }
 
 # marked DIR PROJECT LINE — есть ли строка в .argus-install этого проекта.
@@ -192,16 +209,50 @@ marked() {
   [ -r "$1/.argus-install" ] && grep -qxF -- "project $2" "$1/.argus-install" && grep -qxF -- "$3" "$1/.argus-install"
 }
 
-# mark_owner PROJECT STARTED [VOLUME…] — записать в .argus-install тома этого каталога. STARTED=1 —
-# установка уже запускалась, и без её .env эти тома не открыть.
+# remembered DIR PROJECT — из строк volume_ids в stdin оставить тома, которые .argus-install считает
+# своими: записанные «volume ИМЯ ВРЕМЯ» и начатые «creating ИМЯ ВРЕМЯ» — их не было, когда мы под
+# замком собирались их создать, и появились они не раньше.
+remembered() {
+  marked "$1" "$2" "project $2" || return 0
+  awk 'NR == FNR { if ($1 == "volume") known[$2 " " $3] = 1; if ($1 == "creating") since[$2] = $3; next }
+    ($2 " " $3) in known || (($2 in since) && $3 ~ /^[0-9]+$/ && $3 + 0 >= since[$2] + 0)' "$1/.argus-install" -
+}
+
+# mark_owner PROJECT STARTED SINCE [VOLUME…] — записать в .argus-install названные тома; прежние верные
+# записи остаются. STARTED=1 — установка уже запускалась, и без её .env эти тома не открыть.
+# SINCE — время Docker: названных томов ещё нет, их сейчас создадут; пусто — отметить только готовые.
 mark_owner() {
-  local label="$1" started="$2" found ids tmp
-  shift 2
-  found="$(existing_volumes "$@")" && ids="$(volume_ids <<<"$found")" && tmp="$(mktemp .argus-install.XXXXXX)" || return 1
-  if { printf 'project %s\n%s\n' "$label" "$ids"; if [ "$started" = 1 ]; then echo started; fi; } >"$tmp" &&
-    mv -f "$tmp" .argus-install; then return 0; fi
+  local label="$1" started="$2" since="$3" old="" found ids named tmp v
+  shift 3
+  if marked . "$label" "project $label"; then old="$(sed -nE 's/^(volume|creating) ([^ ]+) .*/\2/p' .argus-install)"; fi
+  if marked . "$label" started; then started=1; fi
+  # shellcheck disable=SC2086  # имена томов без пробелов
+  found="$(existing_volumes "$@" $old)" && ids="$(volume_ids <<<"$found")" && tmp="$(mktemp .argus-install.XXXXXX)" || return 1
+  named="$(printf '%s\n' "$@")"
+  if {
+    echo "project $label"
+    {
+      remembered . "$label" <<<"$ids"
+      while IFS= read -r v; do
+        if [ -n "$v" ] && grep -qxF -- "$(cut -d' ' -f2 <<<"$v")" <<<"$named"; then printf '%s\n' "$v"; fi
+      done <<<"$ids"
+    } | sort -u
+    if [ -n "$since" ]; then
+      for v in "$@"; do grep -qxF -- "$v" <<<"$found" || echo "creating $v $since"; done
+    fi
+    if [ "$started" = 1 ]; then echo started; fi
+  } >"$tmp" && chmod 644 "$tmp" && mv -f "$tmp" .argus-install; then return 0; fi
   rm -f "$tmp"
   return 1
+}
+
+# docker_now — часы Docker: у виртуальной машины они свои, а время создания томов — по ним.
+docker_now() {
+  local at
+  at="$(docker info --format '{{.SystemTime}}' </dev/null)" || return 1
+  at="$(epochs <<<"now $at")"; at="${at##* }"
+  case "$at" in ""|*[!0-9]*) return 1 ;; esac
+  printf '%s' "$at"
 }
 
 # scan_containers DIR PROJECT — контейнеры проекта: есть чужие — отказ, для своих own=1 и список
@@ -245,8 +296,10 @@ scan_containers() {
 # check_owner DIR PROJECT [VOLUME…] — проект compose свободен или принадлежит DIR, и каждый уже
 # существующий том конфигурации — его: подключён к контейнеру из этого каталога, записан в
 # .argus-install или подтверждён ключом --adopt ($adopt). Здесь ничего не удаляется.
+# Том разовой службы: её контейнер завершён, и docker container prune его убирает. Есть другие свои
+# контейнеры и все остальные тома свои — свой и он.
 check_owner() {
-  local target="$1" label="$2" found labelled="" ids line name foreign="" other=""
+  local target="$1" label="$2" found labelled="" ids known line name foreign="" other="" once=""
   shift 2
   scan_containers "$target" "$label"
   found="$(existing_volumes "$@")" || docker_unclear
@@ -256,12 +309,15 @@ check_owner() {
   fi
   [ -n "$found" ] || return 0
   ids="$(volume_ids <<<"$found")" || docker_unclear
+  known="$(remembered "$target" "$label" <<<"$ids")" || docker_unclear
   while IFS= read -r line; do
     name="${line#volume }"; name="${name% *}"
-    if grep -qxF -- "$name" <<<"$mounted" || marked "$target" "$label" "$line"; then continue; fi
+    if grep -qxF -- "$name" <<<"$mounted" || grep -qxF -- "$line" <<<"$known"; then continue; fi
+    if [ "$own" = 1 ] && grep -qxF -- "once $name" <<<"${info:-}"; then once="$once$name "; continue; fi
     foreign="$foreign$name "
     grep -qxF -- "$name" <<<"$labelled" || other="$other$name "
   done <<<"$ids"
+  [ -z "$foreign" ] || foreign="$foreign$once"
   # Том без метки этого проекта — не остаток прежней установки, а чужой: об этом сообщение ниже.
   if [ ! -f "$target/.env" ] && [ -z "$other" ]; then
     # Тома, заранее созданные init-storage.sh, отмечены, но ещё не запускались — .env им не нужен.
@@ -295,8 +351,11 @@ but nothing shows that they belong to the installation in $target. No containers
 # каждый уже существующий том итоговой конфигурации — наши.
 # start_stack КОМАНДА… — единственное место, где установка, демо и обновление запускают контейнеры:
 # читает конфигурацию с тем же окружением, что получит КОМАНДА, проверяет и сразу запускает.
+# Compose создаёт тома раньше контейнеров: запуск может сорваться между ними. Поэтому до запуска в
+# .argus-install записано, каких томов ещё нет, — после отказа или kill -9 они узнаются как свои.
 on_start=:
 start_stack() {
+  local now rc=0
   read_compose
   case " $locked " in
     *" $project "*) ;;
@@ -304,8 +363,13 @@ start_stack() {
       "the final project name is \"$project\", but a different one was checked:$locked. The name must not depend on the version or settings. No containers were touched" ;;
   esac
   check_owner "$(pwd -P)" "$project" ${volumes[@]+"${volumes[@]}"}
+  now="$(docker_now)" || docker_unclear
+  mark_owner "$project" 1 "$now" ${volumes[@]+"${volumes[@]}"} ||
+    die "не удалось записать $PWD/.argus-install. Контейнеры не тронуты" "could not write $PWD/.argus-install. No containers were touched"
   "$on_start"
-  "$@" </dev/null
+  "$@" </dev/null || rc=$?
+  mark_owner "$project" 1 "" ${volumes[@]+"${volumes[@]}"} || true   # не вышло — останутся записи «creating»
+  return "$rc"
 }
 
 # lock_project — прочитать конфигурацию, взять замок её проекта и проверить владельца.
@@ -453,9 +517,6 @@ start_install() {
       "not responding: $down. See: cd $PWD && docker compose logs $down"
     sleep 2
   done
-  mark_owner "$project" 1 ${volumes[@]+"${volumes[@]}"} ||
-    say "не удалось записать $PWD/.argus-install; после docker compose down понадобится --adopt" \
-      "could not write $PWD/.argus-install; after docker compose down you will need --adopt" >&2
   # Учётку admin консоль создаёт при первом обращении к странице входа.
   port="$(docker compose port caddy 8443 </dev/null 2>/dev/null | head -1)" || port=""
   port="${port##*:}"
@@ -505,8 +566,6 @@ sys.exit(any("$" in ((v or {}).get("name") or "") for v in (json.load(sys.stdin)
   if [ "$adopt" = 1 ]; then args=(--adopt); fi
   start_stack released quickstart ${args[@]+"${args[@]}"} || exit 1
   save_version
-  read_compose
-  mark_owner "$project" 1 ${volumes[@]+"${volumes[@]}"} || true
 }
 
 # Всё в функции: оборванная загрузка через curl | bash ничего не выполнит.

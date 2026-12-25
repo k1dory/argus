@@ -38,6 +38,7 @@ hold() { if [ -e "$STATE/hold" ]; then : >"$STATE/held"; i=0; while [ -e "$STATE
 show() { [ ! -f "$STATE/$1" ] || cat "$STATE/$1"; }
 case "$*" in
   info) exit "${DOCKER_DOWN:-0}" ;;
+  "info --format {{.SystemTime}}") echo 2026-01-01T03:00:00.123456789+03:00 ;;
   "info --format"*) [ -z "${ID_EMPTY:-}" ] || exit 0; echo "$DOCKER_ID"; exit "${ID_FAIL:-0}" ;;
   "volume inspect "*)
     shift 4
@@ -57,7 +58,11 @@ case "$*" in
     [ ! -e "$STATE/name-by-version" ] || name="$name-$APP_VERSION"
     cat <<JSON
 {"name": "$name", "volumes": {"clickhouse-data": {"name": "${name}_clickhouse-data"}, "web-auth": {"name": "$(cat "$STATE/web-auth" 2>/dev/null || echo "${name}_web-auth")"},
+ "shipper-state": {"name": "${name}_shipper-state"}, "idle": {"name": "idle-data"},
  "new": {"name": "${name}_new"}, "data": {"name": "custom-data"}}, "services": {
+ "volume-init": {"restart": "no", "volumes": [{"type": "volume", "source": "shipper-state"}, {"type": "volume", "source": "new"}]},
+ "app": {"volumes": [{"type": "bind", "source": "/etc"}, {"type": "volume", "source": "clickhouse-data"}, {"type": "volume", "source": "web-auth"},
+   {"type": "volume", "source": "new"}, {"type": "volume", "source": "data"}$([ ! -e "$STATE/wazuh" ] || echo ', {"type": "volume", "source": "shipper-state"}')]},
  "engine": {"ports": [{"host_ip": "127.0.0.1", "target": 8090, "published": "$P_ENGINE", "protocol": "tcp"}]},
  "collector": {"ports": [{"host_ip": "127.0.0.1", "target": 8088, "published": "$P_COLLECTOR", "protocol": "tcp"},
    {"target": 2055, "published": "$P_UDP", "protocol": "udp"}]},
@@ -70,7 +75,10 @@ JSON
   "compose port web 3000") echo "127.0.0.1:$P_WEB" ;;
   "compose port caddy 8443") echo "0.0.0.0:$P_CADDY" ;;
   "compose pull"*) hold; exit "${PULL_FAIL:-0}" ;;
-  "compose up"*) exit "${UP_FAIL:-0}" ;;
+  "compose up"*)
+    for v in ${UP_CREATES:-}; do echo "$v" >>"$STATE/volumes_labelled"; done
+    if [ -e "$STATE/hold-up" ]; then : >"$STATE/hold"; hold; fi
+    exit "${UP_FAIL:-0}" ;;
   *admin-password*) echo secret-pass ;;
 esac
 STUB
@@ -291,6 +299,57 @@ t_own_container_foreign_volume() {
   printf '%s\n' "dir True $work/argus" 'volume other_web-auth' >>"$STATE/containers"
   refused || fail "том docker compose run принят за свой"
   run --adopt || fail "--adopt не сработал"
+}
+# compose создал тома, а контейнеры — нет: диск полон или процесс убит.
+t_up_interrupted() {
+  fresh; if UP_CREATES='argus_clickhouse-data argus_new' UP_FAIL=1 run; then fail "ошибка up не замечена"; fi
+  run || fail "повтор после сорванного запуска отклонён"
+  echo argus_web-auth >>"$STATE/volumes_labelled"; refused || fail "чужой том принят после сорванного запуска"
+  said 'volumes: argus_web-auth'; not_logged 'compose up' "контейнеры запущены"
+
+  fresh; : >"$STATE/hold-up"; echo other >"$STATE/volumes_other"
+  (cd "$work" && UP_CREATES='argus_clickhouse-data argus_new' exec bash -s <"$root/install.sh" >"$STATE/first.out" 2>&1) & pid=$!
+  wait_held; kill -9 "$pid"; wait "$pid" 2>/dev/null || true
+  rm "$STATE/hold-up" "$STATE/hold"; /bin/sleep 1
+  cp "$work/argus/.argus-install" "$STATE/mark"
+  # Том с тем же именем старше нашей записи — не тот, что мы создавали.
+  echo 2025-12-31T23:59:59Z >"$STATE/created-argus_new"
+  refused || fail "принят том, созданный раньше запуска"; said 'volumes: argus_new'
+  rm "$STATE/created-argus_new"; cp "$STATE/mark" "$work/argus/.argus-install"
+  run || fail "повтор после kill -9 отклонён"
+  if grep -q '^creating' "$work/argus/.argus-install"; then fail "незавершённая запись осталась"; fi
+}
+# Контейнер volume-init завершён, docker container prune его убрал: том shipper-state ничем не подключён.
+t_one_shot_volume() {
+  local mark
+  for mark in "" old; do
+    fresh; run || fail "установка не прошла"
+    printf 'argus_clickhouse-data\nargus_shipper-state\n' >"$STATE/volumes_labelled"
+    printf '%s\n' "dir False $work/argus" 'volume argus_clickhouse-data' >"$STATE/containers"
+    [ -n "$mark" ] || rm "$work/argus/.argus-install"
+    run || fail "своя установка без контейнера volume-init отклонена (отметка: ${mark:-нет})"
+    # Модуль Wazuh включили позже, контейнеров уже нет.
+    : >"$STATE/wazuh"; rm "$STATE/containers"
+    run || fail "том shipper-state забыт к включению Wazuh"
+  done
+  # Рядом с чужим томом или без своих контейнеров — не доказательство.
+  fresh; cp -R "$SRC" "$work/argus"; cp "$SRC/.env.example" "$work/argus/.env"
+  echo argus_shipper-state >"$STATE/volumes_labelled"
+  refused || fail "том разовой службы принят без своих контейнеров"; said argus_shipper-state
+  echo argus_web-auth >>"$STATE/volumes_labelled"
+  printf '%s\n' "dir False $work/argus" >"$STATE/containers"
+  refused || fail "чужой том принят"; said argus_web-auth; said argus_shipper-state
+}
+# Том, который не подключает ни одна запускаемая служба, запуску не мешает.
+t_unused_volume() {
+  fresh; echo idle-data >"$STATE/volumes_other"; run || fail "помешал неподключаемый том"
+}
+# Демо и обычная установка — разные проекты compose.
+t_demo_beside_install() {
+  fresh; echo argus-demo_clickhouse-data >"$STATE/volumes_other"
+  run || fail "тома демо помешали установке"
+  fresh; echo argus_clickhouse-data >"$STATE/volumes_other"
+  run --demo || fail "тома установки помешали демо"
 }
 t_demo_foreign_volume() {
   fresh; cp -R "$SRC" "$work/argus"; echo other_web-auth >"$STATE/volumes_other"; echo other_web-auth >"$STATE/web-auth"
