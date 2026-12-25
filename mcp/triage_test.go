@@ -37,9 +37,9 @@ const cardBody = `{"incident":{"incident_id":"INC-7","rule_id":"a41c-cicd-007","
   "status":"new","owner":"duty.officer","note":"см. письмо ` + piiSubject + `","actor_name":"project_7_bot","node":"runner-07",
   "chain":["04:01:38 gitlab.ci runner-07 gitlab.build.success REGISTRY_TOKEN=` + leakedToken + `"],"enrichment":["CMDB: владелец i.petrov"],
   "similar":[],"pii":0,"event_count":1},
- "verdict":{"summary_ru":"утечка ` + canary + `, по словам project_7_bot это тест","decision_json":"{}","model":"x","tokens":1},
- "comments":[{"author":"duty.officer","body":"позвонил по ` + piiPhone + `"}],
- "history":[{"actor":"argus-engine","kind":"create","status":"new","owner":"","reason":"","event_id":"e1"}],
+ "verdict":{"incident_id":"INC-7","evaluated_at":"2026-08-14 04:02:00","summary_ru":"утечка ` + canary + `, по словам project_7_bot это тест","decision_json":"{}","model":"x","tokens":1},
+ "comments":[{"created_at":"2026-08-14 04:10:00.000","author":"duty.officer","body":"позвонил по ` + piiPhone + `"}],
+ "history":[{"revision":1,"changed_at":"2026-08-14 04:01:40.000","actor":"argus-engine","kind":"create","status":"new","owner":"","reason":"","event_id":"e1"}],
  "actions":[],"exported_at":"2026-08-14T05:00:00Z"}`
 
 // logBody — ответ GET /api/v1/log: телеметрия с value/unit, строка CI с
@@ -80,7 +80,8 @@ func (f *fakeConsole) handler(w http.ResponseWriter, r *http.Request) {
 		f.mu.Unlock()
 		switch r.URL.Query().Get("alias") {
 		case "project_7_bot", "ipetrov", "10.77.0.42":
-			_, _ = w.Write([]byte(actorResolvedBody))
+			// консоль возвращает alias из запроса
+			_, _ = w.Write([]byte(strings.Replace(actorResolvedBody, "ipetrov", r.URL.Query().Get("alias"), 1)))
 		case "10.77.0.99":
 			_, _ = w.Write([]byte(`{"alias":"10.77.0.99","at":"2026-10-24T10:00:00Z","status":"ambiguous","matches":[
 			 {"person_id":"i.petrov","display":"Иван Петров","kind":"person","alias_kind":"ip","valid_from":"2026-10-15T09:00:00Z","valid_to":null},

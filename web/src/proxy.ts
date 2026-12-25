@@ -50,6 +50,11 @@ export async function proxy(req: NextRequest) {
   return res;
 }
 
+// /api/incidents/{id}/triage — мимо proxy: перед обработчиком Next копит тело запроса,
+// прошедшего proxy, до конца (до 10 МБ), и предел 128 КБ в маршруте не остановил бы чтение.
+// Всё, что proxy делал для этого маршрута, он получает иначе: CSP — из next.config.ts
+// (там только JSON, nonce не нужен), продление сессии — в его GET. x-argus-path и x-nonce
+// читают только страницы и вход через SSO.
 export const config = {
-  matcher: ["/((?!_next/static|_next/image|icon.svg|robots.txt).*)"],
+  matcher: ["/((?!_next/static|_next/image|icon.svg|robots.txt|api/incidents/[^/]+/triage$).*)"],
 };

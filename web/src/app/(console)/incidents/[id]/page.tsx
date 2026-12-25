@@ -218,7 +218,7 @@ export default async function IncidentPage({ params }: PageProps<"/incidents/[id
               </dl>}
             </Panel>
           )}
-          <AgentVerdictPanel verdicts={ar.ok ? ar.data : []} instruction={ir.ok ? ir.data : null} now={now} />
+          <AgentVerdictPanel verdicts={ar.ok ? ar.data : []} instruction={ir.ok ? ir.data.instruction : null} problem={ir.ok ? ir.data.problem : ""} now={now} />
           <Panel label={tr("Цепочка событий")} meta={`${fmtNum(inc.event_count)} ${plural(inc.event_count, [tr("событие"), tr("события"), tr("событий")])} · ${span}`}>
             {inc.chain.length > 0 ? <ChainTable chain={inc.chain} date={formatTs(inc.first_ts, "date")} /> : (
               <Empty icon={ListTree} title={tr("{0}Строки цепочки движок не сохранил", inc.event_count > 0 ? tr("Событий: {0}. ", fmtNum(inc.event_count)) : "")}

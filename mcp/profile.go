@@ -146,6 +146,7 @@ func searchShape(index string) redact.Shape {
 
 var (
 	logShape       = redact.Shape{"items": logRow, "count": redact.Leaf, "error": redact.Leaf}
+	sourcesShape   = redact.Shape{"sources": redact.Shape{redact.Any: redact.Leaf}, "checked_at": redact.Leaf}
 	incidentsShape = redact.Shape{"rows": incidentRow, "total": redact.Leaf, "page": redact.Leaf, "pageSize": redact.Leaf}
 	cardShape      = redact.Shape{
 		"incident": incidentRow, "first_response_at": redact.Leaf,
@@ -190,7 +191,7 @@ func (p *profile) render(body []byte, shape redact.Shape, keepRaw bool, known ..
 func (p *profile) renderShaped(body []byte, shape redact.Shape, keepRaw, shaped bool, known ...string) (*mcp.CallToolResult, any, error) {
 	v, err := decode(body)
 	if err != nil {
-		return toolError(err)
+		return p.toolError(err, known...)
 	}
 	if p.triage() {
 		p.pretriage(v)
@@ -312,12 +313,16 @@ func isOne(v any) bool {
 	return false
 }
 
-// toolErrorFor — ошибка инструмента через редакцию профиля: текст ошибки
-// консоли может содержать эхо запроса и данные событий.
-// В triage процитированное в ошибке («before: '…'», «('…')») скрывается
-// целиком: ClickHouse и консоль цитируют данные строк и запроса.
+// toolError — ошибка инструмента через редакцию профиля. В triage от сбоя
+// консоли остаются только свои слова и код (forModel): в ответе могут быть эхо
+// запроса, данные событий и имена, о которых редактор не знает. Остальные ошибки —
+// о входе самого инструмента; процитированное в них скрывается.
 func (p *profile) toolError(err error, known ...string) (*mcp.CallToolResult, any, error) {
 	if p.triage() {
+		var ce interface{ forModel() string }
+		if errors.As(err, &ce) {
+			return toolError(errors.New(ce.forModel()))
+		}
 		return toolError(errors.New(p.red.ErrorText(err.Error(), known...)))
 	}
 	return toolError(errors.New(p.red.TextWith(err.Error(), known...)))

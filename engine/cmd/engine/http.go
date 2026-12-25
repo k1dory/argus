@@ -113,6 +113,7 @@ func (e *engine) handler() http.Handler {
 			MinEvents              int
 			Instruction            string
 			InstructionVersion     string
+			InstructionProblem     string // инструкция из файла не применена: причина
 		}
 		out := []item{}
 		for _, r := range e.current() {
@@ -121,7 +122,7 @@ func (e *engine) handler() http.Handler {
 				kind = r.Detection.Threshold.KindResolved()
 			}
 			it := item{ID: r.ID, Title: r.Title, Level: r.Level, File: r.File, Tags: r.Tags, Threshold: r.UsesThreshold(), Kind: kind, Profile: r.Analyst.Profile, AutoClose: r.AutoClose,
-				Instruction: r.Analyst.Instruction, InstructionVersion: r.Analyst.InstructionVersion()}
+				Instruction: r.Analyst.Instruction, InstructionVersion: r.Analyst.InstructionVersion(), InstructionProblem: r.Analyst.InstructionProblem}
 			if r.Respond != nil {
 				it.Respond, it.MinEvents = true, r.RespondMinEvents()
 			}
