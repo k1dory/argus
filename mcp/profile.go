@@ -132,6 +132,11 @@ var (
 	}
 )
 
+// Поля, по которым видно, что ответ неполный (нижняя граница вместо итога, непосчитанная
+// часть, урезанный список), в формах обязательны: без них модель примет часть за целое.
+// Их перечень по инструментам — TestPartialAnswerMarkersReachModel.
+//
+// searchShape: query выгрузки не отдаётся: это эхо запроса с исходным субъектом.
 func searchShape(index string) redact.Shape {
 	row := eventRow
 	if index == "alerts" {
@@ -141,14 +146,18 @@ func searchShape(index string) redact.Shape {
 		"rows": row, "total": redact.Leaf, "page": redact.Leaf, "pageSize": redact.Leaf, "series": redact.Leaf,
 		"facets": redact.Shape{"field": redact.Leaf, "label": redact.Leaf, "values": redact.Shape{"value": redact.Leaf, "count": redact.Leaf}},
 		"error":  redact.Leaf, "ms": redact.Leaf, "exported_at": redact.Leaf,
+		"total_exact": redact.Leaf, "has_more": redact.Leaf, "facets_sample": redact.Leaf, "incomplete": redact.Leaf, "notice": redact.Leaf,
 	}
 }
 
 var (
-	logShape       = redact.Shape{"items": logRow, "count": redact.Leaf, "error": redact.Leaf}
-	sourcesShape   = redact.Shape{"sources": redact.Shape{redact.Any: redact.Leaf}, "checked_at": redact.Leaf}
+	logShape     = redact.Shape{"items": logRow, "count": redact.Leaf, "error": redact.Leaf}
+	sourcesShape = redact.Shape{"sources": redact.Shape{redact.Any: redact.Leaf}, "omitted": redact.Leaf, "checked_at": redact.Leaf}
+	// taken строки списка не отдаётся: это отметка просрочки для консоли, а не признак неполноты.
 	incidentsShape = redact.Shape{"rows": incidentRow, "total": redact.Leaf, "page": redact.Leaf, "pageSize": redact.Leaf}
-	cardShape      = redact.Shape{
+	// Метка человека при закрытии (disposition, escalate, severity_*, attack_*, ops_*, blind) и
+	// model, shown, shown_reason вердикта не отдаются: разбор агента не должен на них опираться.
+	cardShape = redact.Shape{
 		"incident": incidentRow, "first_response_at": redact.Leaf,
 		"history": redact.Shape{"revision": redact.Leaf, "changed_at": redact.Leaf, "actor": redact.Leaf, "kind": redact.Leaf, "status": redact.Leaf, "owner": redact.Leaf, "reason": redact.Leaf},
 		"verdict": redact.Shape{

@@ -460,6 +460,9 @@ func searchTool(c *client, ps *profiles, index string) func(context.Context, *mc
 	}
 }
 
+// partialNotice — как читать неполный ответ поиска; ответ при этом успешный.
+const partialNotice = "total_exact=false — total лишь нижняя граница; incomplete и notice — что не посчиталось (пустые facets или series тогда не значат «нет данных»); has_more — есть следующая страница; facets_sample — по скольким последним совпадениям посчитаны facets. "
+
 const searchSyntax = `# Синтаксис поиска ARGUS
 
 Термины через пробел объединяются по И. Свободное слово ищется по всей записи (JSON алерта / события).
@@ -508,8 +511,8 @@ func newServer(c *client, ps *profiles, o triageOptions) *mcp.Server {
 		p.trial = o.trial
 	}
 	server := mcp.NewServer(&mcp.Implementation{Name: "argus-siem", Version: version}, nil)
-	mcp.AddTool(server, &mcp.Tool{Name: "search_alerts", Description: "Поиск по алертам Wazuh (аналог Discover): точные фильтры (node, src_ip, rule_id, domain, hash) или строка запроса, диапазон, страница. Возвращает строки, гистограмму по времени и фасеты (агенты, правила, группы, srcip). " + untrustedNotice}, searchTool(c, ps, "alerts"))
-	mcp.AddTool(server, &mcp.Tool{Name: "search_events", Description: "Поиск по событиям единой схемы всех источников (NGFW, EDR, k8s, CI/CD, syslog, Wazuh): точные фильтры actor, node, src_ip, dst_ip, action, source, domain, hash или строка запроса. " + untrustedNotice}, searchTool(c, ps, "events"))
+	mcp.AddTool(server, &mcp.Tool{Name: "search_alerts", Description: "Поиск по алертам Wazuh (аналог Discover): точные фильтры (node, src_ip, rule_id, domain, hash) или строка запроса, диапазон, страница. Возвращает строки, гистограмму по времени и фасеты (агенты, правила, группы, srcip). " + partialNotice + untrustedNotice}, searchTool(c, ps, "alerts"))
+	mcp.AddTool(server, &mcp.Tool{Name: "search_events", Description: "Поиск по событиям единой схемы всех источников (NGFW, EDR, k8s, CI/CD, syslog, Wazuh): точные фильтры actor, node, src_ip, dst_ip, action, source, domain, hash или строка запроса. " + partialNotice + untrustedNotice}, searchTool(c, ps, "events"))
 	mcp.AddTool(server, &mcp.Tool{Name: "get_log", Description: "Лента событий одного источника или класса (ci, k8s, telemetry, syslog, waf…) без строки запроса: минимальный уровень, точные фильтры actor, node, src_ip, action, глубина since, до 1000 строк. Числовые события несут value и unit. " + untrustedNotice}, logTool(c, ps))
 	mcp.AddTool(server, &mcp.Tool{Name: "list_incidents", Description: "Список инцидентов ARGUS с фильтрами по статусу, уровню и подстроке. " + untrustedNotice},
 		func(ctx context.Context, req *mcp.CallToolRequest, in incidentsIn) (*mcp.CallToolResult, any, error) {
@@ -550,7 +553,7 @@ func newServer(c *client, ps *profiles, o triageOptions) *mcp.Server {
 			}
 			return p.renderIncidents(body, cardShape, trialCardShape)
 		})
-	mcp.AddTool(server, &mcp.Tool{Name: "sources_health", Description: "Живость источников: коллекторы, последний heartbeat, EPS за минуту, дропы. " + untrustedNotice},
+	mcp.AddTool(server, &mcp.Tool{Name: "sources_health", Description: "Живость источников: коллекторы, последний heartbeat, EPS за минуту, дропы. omitted — сколько давно замолчавших источников не вошло в список. " + untrustedNotice},
 		func(ctx context.Context, req *mcp.CallToolRequest, _ emptyIn) (*mcp.CallToolResult, any, error) {
 			p := ps.of(req)
 			body, err := c.get(ctx, "/api/sources", nil, sourcesAnswer)
