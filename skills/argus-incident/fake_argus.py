@@ -44,12 +44,13 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         m = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         s = self.server
-        if s.status or self.headers["Authorization"] != "Bearer t0ken" or (m["method"] != "initialize" and self.headers["Mcp-Session-Id"] != "s1"):
-            self.send_response(s.status or 401)
-            self.send_header("Location", f"http://127.0.0.1:{s.server_address[1]}/moved")
+        if self.headers["Authorization"] != "Bearer t0ken" or (m["method"] != "initialize" and self.headers["Mcp-Session-Id"] != "s1"):
+            self.send_response(401)
             self.end_headers()
             return
-        self.send_response(200 if "id" in m else 202)
+        # A wrong status comes with a good body: the status alone must be enough to refuse.
+        self.send_response(s.status or (200 if "id" in m else 202))
+        self.send_header("Location", f"http://127.0.0.1:{s.server_address[1]}/moved")
         self.send_header("Mcp-Session-Id", "s1")
         if "id" not in m:
             self.end_headers()

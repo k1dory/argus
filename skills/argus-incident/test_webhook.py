@@ -332,6 +332,20 @@ class Hook(Base):
                 done = json.loads((self.spool / "done" / self.files("done")[-1]).read_text())
                 self.assertEqual(done, {"incident": "INC-7", "attempts": 1, "outcome": "report"})
 
+    def test_finished_agent_is_not_repeated_when_its_outcome_is_not_saved(self):
+        self.start(self.write_report(report(), "note(inc)"))
+        real, failed = webhook.Spool.update, []
+
+        def update(spool, name, **change):
+            if "outcome" in change and len(failed) < 2:
+                failed.append(1)
+                raise OSError(28, "no space")
+            real(spool, name, **change)
+        with mock.patch.object(webhook.Spool, "update", update):
+            self.assertEqual(self.post(hook()), 202)
+            self.assertEqual(self.calls(), ["INC-7"])
+        self.assertEqual(len(failed), 2)
+
     def test_one_broken_incident_does_not_hold_the_others(self):
         self.start(self.write_report("{}", "note(inc)"))
         (self.reports / "INC-7").write_text("a file in the place of a directory")
@@ -503,7 +517,9 @@ class Process(Base):
         self.addr = ("127.0.0.1", port)
         p = subprocess.Popen([sys.executable, "-B", str(HERE / "webhook.py"), "--listen", f"127.0.0.1:{port}", "--dir", str(self.dir), *options, "--",
                               *self.argv(code)], stdin=subprocess.DEVNULL, stdout=stdout or subprocess.DEVNULL, stderr=subprocess.STDOUT if stdout else subprocess.DEVNULL,
-                             env=dict(os.environ, ARGUS_WEBHOOK_SECRET=SECRET), **kw)
+                             env=dict(os.environ, ARGUS_WEBHOOK_SECRET=SECRET),
+                             # The tests may run under nohup, which the receiver respects.
+                             preexec_fn=lambda: signal.signal(signal.SIGHUP, signal.SIG_DFL), **kw)
         self.addCleanup(p.wait)
         self.addCleanup(p.kill)
         return p
