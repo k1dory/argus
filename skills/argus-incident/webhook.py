@@ -159,6 +159,8 @@ def take_report(cwd, dst):
 def remove(path):
     """Removes whatever an agent has left, a directory of any depth too, without following links.
     OSError if it is still there."""
+    if not render.there(path):
+        return
     if stat.S_ISDIR(os.lstat(path).st_mode):
         for command in (["/bin/chmod", "-R", "u+rwx"], ["/bin/rm", "-rf"]):
             try:

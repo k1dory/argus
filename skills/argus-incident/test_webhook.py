@@ -805,6 +805,10 @@ class Process(Base):
                 p.stdin.close()
                 self.assertEqual([x for x in lines if x != "up"], ["held"] * signals)
 
+    def test_agent_is_not_started_when_it_is_already_time_to_stop(self):
+        p = subprocess.run([sys.executable, "-B", str(HERE / "supervisor.py"), "1", *self.argv(NOTE + "note(inc)")], stdin=subprocess.DEVNULL)
+        self.assertEqual((p.returncode, self.notes()), (-signal.SIGTERM, []))  # an interruption, not an end
+
     def test_deep_leftovers_do_not_hold_the_work(self):
         self.leave_and_run("fd = os.open('.', os.O_RDONLY)\n"
                            "for i in range(700):\n    os.mkdir('d', dir_fd=fd); new = os.open('d', os.O_RDONLY, dir_fd=fd); os.close(fd); fd = new")

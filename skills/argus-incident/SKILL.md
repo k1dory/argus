@@ -108,11 +108,13 @@ Otherwise run
 python3 <this skill's directory>/render.py argus-reports/INC-12/report.json
 ```
 
-It writes `incident.html` and `postmortem.md` beside the JSON; earlier ones move to `previous/`. If it
+It puts `incident.html` and `postmortem.md` into a new directory beside the JSON and prints their paths; the
+link `current` leads to the newest one, earlier ones stay as they are. If it
 rejects the file, it lists every problem: fix the JSON, never the output. Before you answer, compare
 each step's time, host and numbers with the tool answers once more.
 
-Before building, the script asks ARGUS about every incident of the report; the address of argus-mcp is in
+Before building, the script asks ARGUS about every incident whose number is anywhere in the report, so name
+an incident by its number whenever you write about it; the address of argus-mcp is in
 `~/argus-agent/mcp.json` (`--mcp-config` for another file). If it says that the report is not built, tell
 the user why and that `STATUS.txt` holds the command for later. If an incident is in blind review
 (`verdict_hidden: true` in its card), do not state your conclusion: a person must decide first.

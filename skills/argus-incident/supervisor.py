@@ -37,6 +37,13 @@ def signal_group(pid, sig):
         os.killpg(pid, sig)
 
 
+def interrupted():
+    """Somebody stops everything, as systemd does with all processes at once. For the receiver it is not the
+    end of the investigation, and only a death by a signal tells it so."""
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    os.kill(os.getpid(), signal.SIGTERM)
+
+
 def main(argv):
     lock, command = int(argv[1]), argv[2:]
     stopped = []
@@ -46,7 +53,7 @@ def main(argv):
         return bool(stopped or select.select([0], [], [], wait)[0])
 
     if released(0):
-        return 1
+        interrupted()
     try:
         agent = subprocess.Popen(command, stdin=subprocess.DEVNULL, start_new_session=True, pass_fds=(lock,))
     except OSError:
@@ -61,10 +68,7 @@ def main(argv):
     signal_group(agent.pid, signal.SIGKILL)  # the agent if it did not obey, and what it has left behind
     agent.wait()  # only now: no more signals to this number
     if stopped or agent.returncode in (-signal.SIGTERM, 128 + signal.SIGTERM):
-        # Somebody stops everything at once, as systemd does: for the receiver it is an interruption,
-        # not the end of the investigation, and only a death by a signal tells it so.
-        signal.signal(signal.SIGTERM, signal.SIG_DFL)
-        os.kill(os.getpid(), signal.SIGTERM)
+        interrupted()
     return agent.returncode if agent.returncode >= 0 else 128 - agent.returncode
 
 
