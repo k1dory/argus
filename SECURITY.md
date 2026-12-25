@@ -1,18 +1,12 @@
-# Сообщения об уязвимостях ARGUS
+# Reporting ARGUS vulnerabilities
 
-Не публикуйте сведения об уязвимости, эксплойт или реальные данные в открытой
-задаче. Отправьте сообщение на **support@devitex.software** с темой
-`ARGUS security report`. Не прикладывайте реальные секреты или персональные
-данные; для воспроизведения используйте обезличенный пример.
+Do not disclose vulnerability details, exploits, or real data in a public issue. Send a report to **support@devitex.software** with the subject
+`ARGUS security report`. Do not include real secrets or personal data; use an anonymized example to reproduce the issue.
 
-В сообщении укажите затронутую версию, компонент, условия эксплуатации,
-воспроизведение на тестовых данных и возможное влияние. Не проверяйте проблему
-на чужих установках без разрешения их владельцев.
+Include the affected version, component, operating conditions, reproduction steps using test data, and possible impact. Do not test the issue on installations owned by others without their owners' permission.
 
-Срок первого ответа пока не установлен и будет указан после запуска процесса
-обработки сообщений. Получение письма само по себе не означает признания
-уязвимости или срока исправления.
+The initial response time has not yet been set and will be provided after the reporting process is launched. Receiving an email does not by itself mean that the vulnerability has been confirmed or that a fix timeline has been set.
 
-Поддерживаемые версии и даты окончания поддержки будут указаны после первого
-публичного релиза. Исправления безопасности публикуются с описанием влияния
-и инструкцией по обновлению.
+Supported versions and end-of-support dates will be published after the first public release. Security fixes are published with an impact description and upgrade instructions.
+
+[Русская версия](SECURITY.ru.md)

@@ -1704,4 +1704,4 @@ cd web && npm test && npm run lint && npm run typecheck   # консоль
 
 Исходный код ARGUS распространяется по [GNU AGPL-3.0](../LICENSE). Условия участия —
 в [CONTRIBUTING.md](../CONTRIBUTING.md), порядок передачи сведений об уязвимостях —
-в [SECURITY.md](../SECURITY.md).
+в [SECURITY.ru.md](../SECURITY.ru.md).
