@@ -200,6 +200,8 @@ def why_wait(incidents, config):
     def talk():
         answers.put(ask(client, incidents))
         client.close()
+        if client.sock:
+            client.sock.close()  # after a failed handshake nobody else does
     thread = threading.Thread(target=talk, daemon=True)
     thread.start()
     try:
