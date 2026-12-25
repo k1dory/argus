@@ -55,6 +55,8 @@ type Analyst struct {
 	// и человек в карточке; на детект она не влияет.
 	Instruction   string `yaml:"instruction"`
 	InstructionEN string `yaml:"instruction_en"` // для установки с ARGUS_LANG=en
+	// InstructionProblem — почему инструкция из файла не применена (пусто — всё в порядке).
+	InstructionProblem string `yaml:"-"`
 }
 
 // MaxInstruction — потолок инструкции, байт: агент читает её целиком на каждый разбор.
@@ -70,17 +72,27 @@ func (a Analyst) InstructionVersion() string {
 	return hex.EncodeToString(sum[:6])
 }
 
-func (a *Analyst) resolveInstruction() error {
-	for name, s := range map[string]*string{"instruction": &a.Instruction, "instruction_en": &a.InstructionEN} {
+// resolveInstruction — инструкция на языке установки. Длиннее MaxInstruction — не
+// применяется целиком (обрезанная потеряла бы, например, условие эскалации), но правило
+// работает: на детект инструкция не влияет, а отказ файла отключил бы весь
+// пользовательский каталог. Второй язык слишком длинную инструкцию не подменяет.
+func (a *Analyst) resolveInstruction(english bool) {
+	var problems []string
+	drop := func(name string, s *string) (dropped bool) {
 		*s = strings.TrimSpace(*s)
-		if len(*s) > MaxInstruction {
-			return fmt.Errorf("analyst.%s: %d байт, не больше %d", name, len(*s), MaxInstruction)
+		if len(*s) <= MaxInstruction {
+			return false
 		}
+		problems = append(problems, fmt.Sprintf("analyst.%s: %d байт, не больше %d — инструкция не применена", name, len(*s), MaxInstruction))
+		*s = ""
+		return true
 	}
-	if i18n.English() && a.InstructionEN != "" {
+	drop("instruction", &a.Instruction)
+	enDropped := drop("instruction_en", &a.InstructionEN)
+	if english && (a.InstructionEN != "" || enDropped) {
 		a.Instruction = a.InstructionEN
 	}
-	return nil
+	a.InstructionProblem = strings.Join(problems, "; ")
 }
 
 type Rule struct {
@@ -773,8 +785,9 @@ func LoadFile(path string) (*Rule, error) {
 	if i18n.English() && r.TitleEN != "" {
 		r.Title = r.TitleEN
 	}
-	if err := r.Analyst.resolveInstruction(); err != nil {
-		return nil, err
+	r.Analyst.resolveInstruction(i18n.English())
+	if p := r.Analyst.InstructionProblem; p != "" {
+		slog.Warn("rules: "+p+"; само правило работает", "file", path, "rule", r.ID)
 	}
 	if r.ID == "" || r.Title == "" {
 		return nil, fmt.Errorf("нужны id и title")

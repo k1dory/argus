@@ -424,6 +424,52 @@ func TestHTTPTargetRedirectIsPermanent(t *testing.T) {
 	}
 }
 
+// Приёмник, который принял событие и отвечает 202 сразу, получает его один раз: разбор
+// идёт дольше всех повторов движка. 503 (очередь приёмника полна) — повтор до приёма,
+// с тем же delivery_id.
+func TestAcceptedIsFinalAndBusyIsRetried(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		answers []int
+	}{{"сразу 202", []int{202}}, {"503, 503, 202", []int{503, 503, 202}}} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var deliveries []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				n := len(deliveries)
+				deliveries = append(deliveries, r.Header.Get("X-Argus-Delivery"))
+				w.WriteHeader(tc.answers[min(n, len(tc.answers)-1)])
+			}))
+			defer srv.Close()
+			store := newMemStore()
+			d := New([]*Route{hookRoute(srv)}, store, fastOpts())
+			start(t, d)
+			d.Notify(EventCreated, incident("INC-30", "high"))
+			m := d.Metrics("soc")
+			settle(t, d, m, 1)
+			time.Sleep(100 * time.Millisecond) // больше MaxBackoff: лишний повтор успел бы прийти
+			d.Notify(EventCreated, incident("INC-30", "high"))
+			settle(t, d, m, 2)
+
+			mu.Lock()
+			defer mu.Unlock()
+			if len(deliveries) != len(tc.answers) || m.Delivered.Load() != 1 || m.Deduped.Load() != 1 || m.Retries.Load() != int64(len(tc.answers)-1) || d.waiting.Load() != 0 {
+				t.Fatalf("запросов %d, delivered=%d deduped=%d retries=%d", len(deliveries), m.Delivered.Load(), m.Deduped.Load(), m.Retries.Load())
+			}
+			for _, id := range deliveries {
+				if id == "" || id != deliveries[0] {
+					t.Fatalf("delivery_id повтора отличается: %q", deliveries)
+				}
+			}
+			if rec, ok := store.get("soc", "INC-30|"+EventCreated); !ok || rec.State != StateDelivered || rec.Ref != "202" {
+				t.Fatalf("отметка %+v ok=%v", rec, ok)
+			}
+		})
+	}
+}
+
 func TestQueueOverflowDrops(t *testing.T) {
 	r := &Route{Name: "soc", MinLevel: "low", Target: &HTTPTarget{Name: "soc", URL: "https://127.0.0.1:1", HTTP: newHTTPClient()}}
 	opts := fastOpts()

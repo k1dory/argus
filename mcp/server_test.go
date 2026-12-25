@@ -338,10 +338,10 @@ func TestClientGetErrors(t *testing.T) {
 		dead := httptest.NewServer(http.NotFoundHandler())
 		dead.Close()
 		c := &client{base: dead.URL + "/", token: "x", http: http.DefaultClient}
-		if _, err := c.get(context.Background(), "/api/sources", nil); err == nil || !strings.Contains(err.Error(), "недоступна") {
+		if _, err := c.get(context.Background(), "/api/sources", nil, sourcesAnswer); err == nil || !strings.Contains(err.Error(), "недоступна") {
 			t.Fatalf("ожидалась ошибка соединения: %v", err)
 		}
-		if _, err := c.get(context.Background(), "::bad path", nil); err == nil {
+		if _, err := c.get(context.Background(), "::bad path", nil, sourcesAnswer); err == nil {
 			t.Fatal("некорректный URL должен давать ошибку построения запроса")
 		}
 	})
@@ -351,7 +351,7 @@ func TestClientGetErrors(t *testing.T) {
 // нормализуется, в triage q — только INC-N.
 func TestIncidentTools(t *testing.T) {
 	s, con := newRecordingSession(t, profileFull)
-	con.set(0, `{"rows":[{"incident_id":"INC-5","status":"new","level":"high","owner":"duty"}],"total":1,"page":2,"pageSize":50}`)
+	con.set(0, `{"rows":[{"incident_id":"INC-5","rule_id":"r-1","status":"new","level":"high","owner":"duty"}],"total":1,"page":2,"pageSize":50}`)
 	out, isErr := s.call("list_incidents", map[string]any{"status": "new", "level": "high", "q": "ssh", "page": 2})
 	if isErr || !strings.Contains(out, "INC-5") {
 		t.Fatalf("list_incidents: %v %s", isErr, out)
@@ -365,6 +365,7 @@ func TestIncidentTools(t *testing.T) {
 	if len(q) != 0 {
 		t.Fatalf("без фильтров параметров нет: %v", q)
 	}
+	con.set(0, `{"incident":{"incident_id":"INC-7","rule_id":"r-1","status":"new"}}`)
 	if _, isErr := s.call("get_incident", map[string]any{"id": " 7 "}); isErr {
 		t.Fatal("get_incident по номеру")
 	}

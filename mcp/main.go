@@ -69,40 +69,115 @@ type client struct {
 	http  *http.Client
 }
 
-func (c *client) get(ctx context.Context, path string, q url.Values) (json.RawMessage, error) {
+// do — единственное место, где токен уходит в сеть. Перенаправления не
+// выполняются: страница входа вместо API — не ответ консоли, а Go передаёт
+// Authorization и на другой порт того же хоста. Ожидается ровно код want с JSON,
+// всё остальное — ошибка.
+func (c *client) do(req *http.Request, token string, want int, maxLen int64) ([]byte, error) {
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Accept", "application/json")
+	h := *c.http
+	h.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := h.Do(req)
+	if err != nil {
+		// Причина бывает цитатой ответа: битый заголовок, Location, который не разбирается.
+		return nil, &consoleError{text: "консоль ARGUS недоступна или ответила не по HTTP", detail: err.Error()}
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 == 3 {
+		return nil, redirectError(resp)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxLen+1))
+	if err != nil {
+		return nil, &consoleError{text: "ответ консоли оборвался", detail: err.Error()}
+	}
+	if int64(len(body)) > maxLen {
+		return nil, &consoleError{text: fmt.Sprintf("ответ консоли больше %d МБ — уменьшите limit или сузьте запрос", maxLen>>20)}
+	}
+	if resp.StatusCode != want {
+		return nil, &statusError{status: resp.StatusCode, body: body}
+	}
+	if !json.Valid(body) {
+		return nil, &consoleError{text: "консоль вернула не JSON: проверьте ARGUS_URL", detail: resp.Header.Get("Content-Type")}
+	}
+	return body, nil
+}
+
+// consoleError — сбой обращения к консоли. text — только свои слова; detail —
+// подробность, в которой может быть текст ответа: заголовок, адрес, цитата тела.
+// Модели в профиле triage detail не передаётся (profile.toolError): в ответе бывают
+// настоящие имена, а редактор узнаёт только известные ему.
+type consoleError struct{ text, detail string }
+
+func (e *consoleError) Error() string {
+	if e.detail == "" {
+		return e.text
+	}
+	return e.text + " (" + e.detail + ")"
+}
+
+func (e *consoleError) forModel() string { return e.text }
+
+// redirectError — в подробности только протокол и хост: в пути и query бывают токены входа.
+func redirectError(resp *http.Response) error {
+	e := &consoleError{text: fmt.Sprintf("консоль ответила перенаправлением (%d): токен туда не отправлен, запрос не выполнен. "+
+		"ARGUS_URL должен вести прямо на консоль (тот же протокол, хост и порт), а прокси с единым входом — "+
+		"пропускать /api/* с заголовком Authorization без страницы входа", resp.StatusCode)}
+	if u, err := resp.Location(); err == nil && u.Host != "" {
+		e.detail = "адрес перенаправления: " + u.Scheme + "://" + u.Host
+	}
+	return e
+}
+
+// statusError — ответ с неожиданным кодом. body пишет консоль или прокси перед ней.
+type statusError struct {
+	status int
+	body   []byte
+}
+
+func (e *statusError) Error() string {
+	return fmt.Sprintf("консоль ответила %d: %s", e.status, trim(string(e.body), 500))
+}
+
+func (e *statusError) forModel() string {
+	return fmt.Sprintf("консоль ответила %d", e.status)
+}
+
+// get — чтение из API консоли. check — ответ именно этого метода и по существу
+// (answers.go): иначе модель приняла бы чужой или испорченный за «ничего не найдено».
+func (c *client) get(ctx context.Context, path string, q url.Values, check answerCheck) (json.RawMessage, error) {
 	u := strings.TrimRight(c.base, "/") + path
 	if len(q) > 0 {
 		u += "?" + q.Encode()
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
+		return nil, &consoleError{text: "запрос к консоли не собран: проверьте ARGUS_URL", detail: err.Error()}
+	}
+	body, err := c.do(req, c.token, http.StatusOK, maxBody)
+	if err != nil {
+		var se *statusError
+		if errors.As(err, &se) && se.status == http.StatusUnauthorized {
+			return nil, &consoleError{text: "консоль отклонила токен (401): проверьте ARGUS_API_TOKEN у консоли и у MCP"}
+		}
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.token)
-	req.Header.Set("Accept", "application/json")
-	resp, err := c.http.Do(req)
+	v, err := decode(body)
 	if err != nil {
-		return nil, fmt.Errorf("консоль ARGUS недоступна: %w", err)
+		return nil, err
 	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
-	if err != nil {
-		return nil, fmt.Errorf("чтение ответа консоли: %w", err)
+	doc := object(v)
+	// error: null — обычное поле ответа поиска; текст в нём — сбой, даже при коде 200.
+	if e := doc["error"]; e != nil && e != "" {
+		return nil, &consoleError{text: "консоль сообщила об ошибке вместо ответа", detail: trim(fmt.Sprint(e), 500)}
 	}
-	if len(body) > maxBody {
-		return nil, fmt.Errorf("ответ консоли больше %d МБ — уменьшите limit или сузьте запрос", maxBody>>20)
-	}
-	if resp.StatusCode == http.StatusUnauthorized {
-		return nil, fmt.Errorf("консоль отклонила токен (401): проверьте ARGUS_API_TOKEN у консоли и у MCP")
-	}
-	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("консоль ответила %d: %s", resp.StatusCode, trim(string(body), 500))
-	}
-	if !json.Valid(body) {
-		return nil, fmt.Errorf("консоль вернула не JSON (%s): проверьте ARGUS_URL", resp.Header.Get("Content-Type"))
+	if doc == nil || !check(doc) {
+		return nil, errUnexpectedAnswer
 	}
 	return body, nil
 }
+
+var errUnexpectedAnswer = &consoleError{text: "ответ не похож на ответ API консоли ARGUS: проверьте ARGUS_URL и прокси перед консолью"}
 
 // ---- входы инструментов ----
 
@@ -200,10 +275,10 @@ func decode(body []byte) (any, error) {
 	dec.UseNumber()
 	var v any
 	if err := dec.Decode(&v); err != nil {
-		return nil, fmt.Errorf("ответ консоли не разбирается как JSON: %w", err)
+		return nil, &consoleError{text: "ответ консоли не разбирается как JSON", detail: err.Error()}
 	}
 	if dec.More() {
-		return nil, errors.New("ответ консоли не разбирается как JSON: данные после конца документа")
+		return nil, &consoleError{text: "ответ консоли не разбирается как JSON: данные после конца документа"}
 	}
 	return v, nil
 }
@@ -339,7 +414,7 @@ func logTool(c *client, ps *profiles) func(context.Context, *mcp.CallToolRequest
 		if err != nil {
 			return p.toolError(err, resolved)
 		}
-		body, err := c.get(ctx, "/api/v1/log", q)
+		body, err := c.get(ctx, "/api/v1/log", q, rowsWith("items", "ts"))
 		if err != nil {
 			return p.toolError(err, resolved)
 		}
@@ -377,7 +452,7 @@ func searchTool(c *client, ps *profiles, index string) func(context.Context, *mc
 				q.Set("raw", "0")
 			}
 		}
-		body, err := c.get(ctx, "/api/search", q)
+		body, err := c.get(ctx, "/api/search", q, searchAnswer)
 		if err != nil {
 			return p.toolError(err, resolved) // консоль может процитировать запрос с исходным субъектом
 		}
@@ -456,7 +531,7 @@ func newServer(c *client, ps *profiles, o triageOptions) *mcp.Server {
 			if in.Page > 0 {
 				q.Set("page", fmt.Sprint(in.Page))
 			}
-			body, err := c.get(ctx, "/api/incidents", q)
+			body, err := c.get(ctx, "/api/incidents", q, incidentsAnswer)
 			if err != nil {
 				return p.toolError(err)
 			}
@@ -469,7 +544,7 @@ func newServer(c *client, ps *profiles, o triageOptions) *mcp.Server {
 			if err != nil {
 				return p.toolError(err)
 			}
-			body, err := c.get(ctx, "/api/incidents/"+id, nil)
+			body, err := c.get(ctx, "/api/incidents/"+id, nil, cardAnswer(id))
 			if err != nil {
 				return p.toolError(err)
 			}
@@ -478,11 +553,11 @@ func newServer(c *client, ps *profiles, o triageOptions) *mcp.Server {
 	mcp.AddTool(server, &mcp.Tool{Name: "sources_health", Description: "Живость источников: коллекторы, последний heartbeat, EPS за минуту, дропы. " + untrustedNotice},
 		func(ctx context.Context, req *mcp.CallToolRequest, _ emptyIn) (*mcp.CallToolResult, any, error) {
 			p := ps.of(req)
-			body, err := c.get(ctx, "/api/sources", nil)
+			body, err := c.get(ctx, "/api/sources", nil, sourcesAnswer)
 			if err != nil {
 				return p.toolError(err)
 			}
-			return p.render(body, redact.Shape{"sources": redact.Shape{redact.Any: redact.Leaf}, "checked_at": redact.Leaf}, false)
+			return p.render(body, sourcesShape, false)
 		})
 	mcp.AddTool(server, &mcp.Tool{Name: "get_actor", Description: "Паспорт субъекта: по алиасу (логин, email, IP, uid, узел — значение из события или псевдоним subj-…) или person_id — кто это с учётом времени действия алиасов, и что он делал за период: входы, узлы и сеансы, сеть, приложения, изменения, инциденты, таймлайн. Не привязан / неоднозначно — обычный ответ со status. " + untrustedNotice}, actorTool(c, ps, time.Now))
 	addTriageTools(server, c, ps, o)
