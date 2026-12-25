@@ -250,7 +250,7 @@ class Hook(Base):
                 self.stop()
                 out = self.reports / "INC-7"
                 self.assertFalse((out / "incident.html").exists() or (out / "postmortem.md").exists())
-                self.assertIn("was rejected" if name == "rejected" else "did not write", (out / "STATUS.txt").read_text())
+                self.assertIn("was rejected" if name == "rejected" else "did not write report.json in its current directory", (out / "STATUS.txt").read_text())
                 self.assertTrue((out / "previous/incident.html").is_file())
         self.assertNotIn("true_positive", self.out.getvalue())
 

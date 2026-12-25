@@ -54,6 +54,8 @@ SEEN_SECONDS = 3 * 24 * 3600  # longer than a signed request stays acceptable: 2
 GRACE = 10              # seconds between SIGTERM and SIGKILL
 RENDER_SECONDS = 20
 RETRY_SECONDS = 30
+MANUAL = "https://github.com/k1dory/argus/blob/main/docs/manual.md, section «Страница «MCP» и приёмник вебхука»"
+OPT_OUT = "ARGUS_ALLOW_UNSAFE_AGENT_COMMAND"
 RUN_FILES = ("report.json",) + render.DOCS
 
 INCIDENT = re.compile(r"INC-[0-9]{1,12}")
@@ -66,6 +68,30 @@ def log(text):
         print(text, flush=True)
     except (OSError, ValueError):
         pass
+
+
+def claude_problems(command):
+    """What is wrong with a claude command; empty for anything that is not claude.
+
+    A guard against stale commands copied from an older manual, not a sandbox: a wrapper script, another
+    agent or a deliberately wide --allowedTools is not inspected."""
+    if os.path.basename(command[0]) != "claude":
+        return []
+    args = command[1:command.index("--")] if "--" in command else command[1:]
+    flags = {}
+    for i, a in enumerate(args):
+        if a.startswith("--"):
+            flag, eq, value = a.partition("=")
+            if not eq:  # --tools "" is a value too, the next flag is not
+                value = args[i + 1] if i + 1 < len(args) and not args[i + 1].startswith("--") else None
+            flags.setdefault(flag, []).append(value)
+    problems = [f"no {f}" for f in ("--restricted", "--strict-mcp-config") if f not in flags]
+    tools = flags.get("--tools", [None])
+    if any(t is None or "default" in re.split(r"[\s,]+", t) for t in tools):
+        problems.append("no --tools with a list of tools")
+    if any("dangerously-skip-permissions" in f for f in flags) or "bypassPermissions" in flags.get("--permission-mode", []):
+        problems.append("permission checks are bypassed")
+    return problems
 
 
 def private_dir(path):
@@ -395,8 +421,9 @@ class Receiver(ThreadingHTTPServer):
     def report(self, incident, src, out):
         body = read_regular(src, render.MAX_REPORT + 1)
         if body is None:
-            log(f"{incident}: the agent left no report")
-            self.no_report(incident, "The agent did not write report.json.")
+            log(f"{incident}: the agent left no report.json in its current directory; the launch command: {MANUAL}")
+            self.no_report(incident, "The agent did not write report.json in its current directory.\n"
+                                     f"If the launch command is from an older version, replace it: {MANUAL}")
             return
         render.write(out / "report.json", body)
         # Separate process: a broken report must not take the receiver down. Its messages may quote
@@ -485,6 +512,12 @@ def main():
         sys.exit("the command has no {id}: the agent would not know which incident to open")
     if not shutil.which(a.command[0]):
         sys.exit(f"{a.command[0]}: command not found")
+    problems = claude_problems(a.command)
+    if problems and os.environ.get(OPT_OUT) != "1":
+        sys.exit(f"unsafe claude command: {'; '.join(problems)}.\nTake the current one from {MANUAL}\n"
+                 f"To run it anyway, set {OPT_OUT}=1")
+    if problems:
+        log(f"WARNING: {OPT_OUT}=1, starting an unsafe claude command: {'; '.join(problems)}")
     if a.key and not a.cert:
         sys.exit("--key without --cert: the receiver would answer over plain http")
     host, _, port = a.listen.rpartition(":")

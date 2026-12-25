@@ -94,6 +94,10 @@ test("mcp: команда приёмника даёт агенту только 
     "--permission-mode", "dontAsk", "--tools", "Skill,Write",
     "--allowedTools", "mcp__argus", "Skill(argus-incident:argus-incident)", "Edit(/report.json)",
   ]);
+  // Приёмник не запускает claude без ограничений: команда страницы должна пройти его проверку.
+  const code = "import json, sys, webhook; print(json.dumps(webhook.claude_problems(sys.argv[1:])))";
+  const problems = execFileSync("python3", ["-B", "-c", code, ...agent], { cwd: path.join(__dirname, "../../skills/argus-incident"), encoding: "utf8" });
+  assert.deepEqual(JSON.parse(problems), []);
 });
 
 test("mcp: ввод секрета — отдельная команда, при вставке он не съедает следующую строку", async () => {
