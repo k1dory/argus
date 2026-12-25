@@ -864,7 +864,7 @@ class Process(Base):
         self.assertEqual(p.wait(20), 0)
         self.assertEqual(len(self.files("jobs")), 1)
 
-    def crash(self, target, when):
+    def crash(self, target, when, ready=True):
         """Runs the receiver until it kills itself with SIGKILL at the given call of target."""
         code = ("import os, signal, sys, time; sys.argv[0] = 'x'; import render, webhook, supervisor\n"
                 f"owner, name, when = {target[0]}, {target[1]!r}, {when!r}\nreal, left = getattr(owner, name), [{target[2]}]\n"
@@ -880,7 +880,8 @@ class Process(Base):
                              cwd=HERE, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=dict(os.environ, ARGUS_WEBHOOK_SECRET=SECRET))
         self.addCleanup(p.wait)
         self.addCleanup(p.kill)
-        self.ready()
+        if ready:
+            self.ready()
         return p
 
     def test_killed_at_every_step(self):
@@ -969,9 +970,10 @@ class Process(Base):
 
     def test_receiver_killed_before_the_start_spends_no_attempt(self):
         for i in range(webhook.MAX_ATTEMPTS + 1):
-            p = self.crash(("webhook.Receiver", "run_agent", 1), "before")
-            with contextlib.suppress(OSError, http.client.HTTPException):
-                post(self.addr, hook())
+            p = self.crash(("webhook.Receiver", "run_agent", 1), "before", ready=not i)
+            if not i:  # later the job is there already, and the receiver dies at once
+                with contextlib.suppress(OSError, http.client.HTTPException):
+                    post(self.addr, hook())
             self.assertEqual(p.wait(20), -signal.SIGKILL)
         self.run_receiver(NOTE + Hook.COUNT)
         self.ready()
