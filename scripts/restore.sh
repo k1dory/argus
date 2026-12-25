@@ -112,6 +112,7 @@ docker run --rm --network none -v "$stage:/stage:ro" "${targets[@]}" "$HELPER" s
   chown -R 65532:65532 /dest/shipper-state /dest/collector-state
   chmod 700 /dest/shipper-state /dest/collector-state
 '
-# Тома новые: без этой записи установка не узнала бы их после docker compose down.
-"$ROOT/scripts/argus" claim || echo "restore: .argus-install не обновлён; install.sh и argus upgrade после docker compose down попросят --adopt" >&2
+# Тома новые: без этой записи установка не узнала бы их после docker compose down. Тома ClickHouse
+# claim берёт у запущенного отсюда контейнера.
+"$ROOT/scripts/argus" claim "${VOLUMES[@]/#/${PROJECT}_}" || echo "restore: .argus-install не обновлён; install.sh и argus upgrade после docker compose down попросят --adopt" >&2
 echo "готово; запустите стек обычной командой make up или make deploy"

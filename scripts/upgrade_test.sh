@@ -18,12 +18,20 @@ case "$*" in
   "compose config --images") printf '%s\n' "reg/argus/engine:$APP_VERSION" "reg/argus/web:$APP_VERSION" clickhouse/x:1 ;;
   "ps -q "*) echo running ;;   # демо уже запущено — quickstart не проверяет порты
   "info --format"*) echo "$DOCKER_ID" ;;
-  "ps -a "*) cat "$STATE/containers" 2>/dev/null || true ;;
+  "ps -aq "*) if [ -s "$STATE/containers" ]; then echo id1; fi ;;
+  "container inspect "*) cat "$STATE/containers" ;;
   "volume ls "*) cat "$STATE/volumes" 2>/dev/null || true ;;
+  "volume inspect argus_"*) grep -qx "$3" "$STATE/volumes" 2>/dev/null ;;
+  "volume create "*) for v; do :; done; echo "$v" >>"$STATE/volumes" ;;
   "volume inspect "*)
     shift 4
     for v; do echo "$v $(cat "$STATE/created" 2>/dev/null || echo 2026-01-01T00:00:00Z)"; done ;;
-  *"config --format json") echo '{"name": "argus", "volumes": {"clickhouse-data": {"name": "argus_clickhouse-data"}}, "services": {}}' ;;
+  *"config --format json")
+    name="${COMPOSE_PROJECT_NAME:-argus}"
+    [ ! -e "$STATE/name-by-version" ] || name="argus-${APP_VERSION:-$(sed -n 's/^APP_VERSION=//p' .env | tail -n 1)}"
+    web="$(cat "$STATE/web-auth" 2>/dev/null || echo "${name}_web-auth")"
+    [ ! -e "$STATE/web-by-version" ] || web="web-${APP_VERSION:-old}"
+    echo '{"name": "'"$name"'", "volumes": {"clickhouse-data": {"name": "'"$name"'_clickhouse-data"}, "clickhouse-backups": {"name": "'"$name"'_clickhouse-backups"}, "web-auth": {"name": "'"$web"'"}}, "services": {}}' ;;
   "compose pull"*)
     if [ -e "$STATE/hold" ]; then : >"$STATE/held"; i=0; while [ -e "$STATE/hold" ] && [ $i -lt 200 ]; do sleep 0.1; i=$((i + 1)); done; fi
     exit "${PULL_FAIL:-0}" ;;
@@ -152,7 +160,7 @@ t_foreign_installation() {
   local kind
   for kind in containers volumes; do
     setup v1.0.0-rc9; mkdir -p "$STATE/first"
-    if [ "$kind" = containers ]; then echo "oneoff=False dir=$STATE/first" >"$STATE/containers"; else echo argus_clickhouse-data >"$STATE/volumes"; fi
+    if [ "$kind" = containers ]; then echo "dir False $STATE/first" >"$STATE/containers"; else echo argus_clickhouse-data >"$STATE/volumes"; fi
     cp "$work/.env" "$STATE/before"
     refused upgrade v1.0.0-rc10 --yes || fail "обновление захватило чужие $kind"
     if [ "$kind" = containers ]; then said "$STATE/first"; else said argus_clickhouse-data; said '--adopt'; fi
@@ -164,9 +172,52 @@ t_foreign_installation() {
   argus upgrade v1.0.0 --yes || fail "после обновления тома не узнаны"
   # restore.sh: тома новые, ClickHouse запущен отсюда; после claim установку узнают и без контейнеров.
   echo 2026-03-03T00:00:00Z >"$STATE/created"
-  refused claim || fail "claim без контейнеров"
-  echo "oneoff=False dir=$work" >"$STATE/containers"; argus claim || fail "claim не сработал"
-  rm "$STATE/containers"; argus upgrade v1.0.0 --yes || fail "после восстановления установка не узнана"
+  argus claim || fail "claim без контейнеров"
+  refused upgrade v1.0.0 --yes || fail "claim без контейнеров признал пересозданный том"
+  printf '%s\n' "dir False $work" 'volume argus_clickhouse-data' >"$STATE/containers"; echo argus_web-auth >>"$STATE/volumes"
+  argus claim || fail "claim не сработал"
+  rm "$STATE/containers"; refused upgrade v1.0.0 --yes || fail "claim записал том, который не называли"; said argus_web-auth
+  argus claim argus_web-auth || fail "claim с именем тома не сработал"
+  refused claim other_volume || fail "claim принял том не из конфигурации"
+  argus upgrade v1.0.0 --yes || fail "после восстановления установка не узнана"
+}
+t_own_container_foreign_volume() {
+  setup v1.0.0-rc9; echo other_web-auth >"$STATE/web-auth"; printf 'argus_clickhouse-data\nother_web-auth\n' >"$STATE/volumes"
+  printf '%s\n' "dir False $work" 'volume argus_clickhouse-data' >"$STATE/containers"
+  refused upgrade v1.0.0-rc10 --yes || fail "чужой том прошёл вместе со своим контейнером"
+  said other_web-auth; version_is 1.0.0-rc9; not_logged 'compose up' "контейнеры тронуты"
+}
+# Имя проекта или тома зависит от версии: проверка до смены кода смотрела на другое.
+t_version_dependent_names() {
+  local busy
+  for busy in 0 1; do
+    setup v1.0.0-rc9; : >"$STATE/name-by-version"; cp "$work/.env" "$STATE/before"
+    if [ "$busy" = 1 ]; then echo argus-1.0.0-rc10_clickhouse-data >"$STATE/volumes"; fi
+    refused upgrade v1.0.0-rc10 --yes || fail "запущен проект, который не проверяли (занят: $busy)"
+    said 'final project name'; not_logged 'compose up' "контейнеры тронуты"
+    version_is 1.0.0-rc9; cmp -s "$STATE/before" "$work/.env" || fail ".env не возвращён"
+  done
+  setup v1.0.0-rc9; : >"$STATE/web-by-version"; echo web-1.0.0-rc10 >"$STATE/volumes"
+  refused upgrade v1.0.0-rc10 --yes || fail "новая версия подключила чужой том"
+  said web-1.0.0-rc10; not_logged 'compose up' "контейнеры тронуты"; version_is 1.0.0-rc9
+}
+# init без --no-up и quickstart запускают контейнеры сами.
+t_init_and_quickstart_guarded() {
+  local cmd
+  for cmd in init quickstart; do
+    setup v1.0.0-rc9; cp Makefile "$work/"; rm "$work/.env"; mkdir "$STATE/first"
+    echo "dir False $STATE/first" >"$STATE/containers"
+    refused "$cmd" || fail "$cmd захватил чужие контейнеры"
+    said "$STATE/first"; [ ! -e "$work/.env" ] || fail "$cmd: создан .env"; not_logged 'compose up' "$cmd: контейнеры тронуты"
+  done
+  # init-storage.sh создаёт тома до первого запуска: init их узнаёт, чужие — нет.
+  setup v1.0.0-rc9; cp Makefile "$work/"; cp scripts/init-storage.sh "$work/scripts/"; rm "$work/.env"; echo argus_clickhouse-data >"$STATE/volumes"
+  refused init || fail "init поверх чужого тома"; said argus_clickhouse-data; [ ! -e "$work/.env" ] || fail "создан .env"
+  rm "$STATE/volumes"; "$work/scripts/init-storage.sh" "$STATE/data" >/dev/null || fail "init-storage.sh не прошёл"
+  grep -qx argus_clickhouse-data "$STATE/volumes" || fail "том не создан"
+  argus init || fail "init после init-storage.sh отклонён"; logged 'compose up' "init ничего не запустил"
+  # После запуска .env обязателен.
+  rm "$work/.env"; refused init || fail "утерянный .env не замечен"; said 'has no .env'
 }
 wait_held() {
   for _ in $(seq 1 300); do [ ! -e "$STATE/held" ] || return 0; sleep 0.1; done

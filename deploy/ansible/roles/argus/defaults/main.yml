@@ -93,6 +93,8 @@ argus_rsync_excludes:
   - .git
   - .env
   - .env.ai
+  - ".env.tmp*"
+  - ".argus-install*"
   - web/node_modules
   - web/.next
   - web/.auth.json

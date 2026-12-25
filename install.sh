@@ -89,14 +89,19 @@ set_var() {
 }
 
 # Итоговая конфигурация compose со всеми переопределениями: строки «project ИМЯ»,
-# «volume ИМЯ», «port ПРОТОКОЛ АДРЕС ПОРТ». До init секретов нет — подставляем заглушки.
+# «volume ИМЯ», «port ПРОТОКОЛ АДРЕС ПОРТ». Чего ещё нет в .env (до init) — заглушки.
 compose_info() {
   local v vars=()
   [ -f .env ] || set -- --env-file .env.example
-  while IFS= read -r v; do vars+=("$v=x"); done < <(grep -oE '\$\{[A-Z0-9_]+:\?' docker-compose.yml | tr -d '${:?' | sort -u)
+  while IFS= read -r v; do
+    if [ -z "${!v:-}" ] && [ -z "$(env_get "$v")" ]; then vars+=("$v=x"); fi
+  done < <(grep -oE '\$\{[A-Z0-9_]+:\?' docker-compose.yml | tr -d '${:?' | sort -u)
   env ${vars[@]+"${vars[@]}"} docker compose "$@" config --format json </dev/null | python3 -I -c '
 import json, sys
-c = json.load(sys.stdin)
+try:
+    c = json.load(sys.stdin)
+except ValueError:  # причину уже напечатал compose
+    sys.exit(1)
 print("project", c["name"])
 for key, v in (c.get("volumes") or {}).items():
     print("volume", (v or {}).get("name") or c["name"] + "_" + key)
@@ -121,14 +126,26 @@ read_compose() {
 # take_lock PROJECT — одна установка или обновление проекта на один Docker. Замок ядра (flock через
 # python3: команды flock на macOS нет) держит открытый файл: он снимается сам, когда завершились этот
 # процесс и запущенный им docker, поэтому устаревшего замка не бывает. Файл не удаляется намеренно.
+# Если замок уже держит вызвавший нас install.sh, файл открыт у нас от него — берём тот же.
 locked=""
 take_lock() {
   local id file fd rc=0
   case " $locked " in *" $1 "*) return 0 ;; esac
-  id="$(docker info --format '{{.ID}}' </dev/null 2>/dev/null)" || id=""
+  id="$(docker info --format '{{.ID}}' </dev/null)" || docker_unclear
+  [ -n "$id" ] || docker_unclear
   file="/tmp/argus-$(printf '%s-%s' "$id" "$1" | tr -c 'A-Za-z0-9_.-' _).lock"
   [ -e "$file" ] || (umask 022; set -C; : >"$file") 2>/dev/null || true
   { [ -f "$file" ] && [ -r "$file" ]; } || die "нет доступа к файлу блокировки $file" "cannot use the lock file $file"
+  if [ -z "$locked" ] && python3 -I -c '
+import fcntl, os, sys
+for fd in (9, 8):
+    try:
+        if os.path.samestat(os.fstat(fd), os.stat(sys.argv[1])):
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            sys.exit(0)
+    except OSError:
+        pass
+sys.exit(1)' "$file"; then locked=" $1"; return 0; fi
   # Второй замок — если настоящее имя проекта отличается от имени каталога.
   if [ -z "$locked" ]; then fd=9; exec 9<"$file"; else fd=8; exec 8<"$file"; fi
   python3 -I -c '
@@ -145,16 +162,13 @@ except BlockingIOError:
   esac
 }
 
-# project_volumes PROJECT [VOLUME…] — существующие тома: с меткой проекта и названные в конфигурации.
-project_volumes() {
-  local label="$1" found all v
-  shift
-  found="$(docker volume ls -q --filter "label=com.docker.compose.project=$label" </dev/null)" || return 1
+# existing_volumes VOLUME… — какие из названных томов уже есть.
+existing_volumes() {
+  local all v
   all="$(docker volume ls -q </dev/null)" || return 1
   for v in "$@"; do
-    if grep -qxF -- "$v" <<<"$all"; then found="$found"$'\n'"$v"; fi
-  done
-  sed '/^$/d' <<<"$found" | sort -u
+    if [ -n "$v" ] && grep -qxF -- "$v" <<<"$all"; then printf '%s\n' "$v"; fi
+  done | sort -u
 }
 
 # volume_ids — имена томов из stdin → «volume ИМЯ ВРЕМЯ_СОЗДАНИЯ»: пересозданный том — уже другой.
@@ -173,31 +187,43 @@ for line in sys.stdin:
     print("volume", name, at)'
 }
 
-# mark_owner PROJECT [VOLUME…] — записать в .argus-install, какие тома принадлежат этому каталогу.
+# marked DIR PROJECT LINE — есть ли строка в .argus-install этого проекта.
+marked() {
+  [ -r "$1/.argus-install" ] && grep -qxF -- "project $2" "$1/.argus-install" && grep -qxF -- "$3" "$1/.argus-install"
+}
+
+# mark_owner PROJECT STARTED [VOLUME…] — записать в .argus-install тома этого каталога. STARTED=1 —
+# установка уже запускалась, и без её .env эти тома не открыть.
 mark_owner() {
-  local found ids tmp
-  found="$(project_volumes "$@")" && ids="$(volume_ids <<<"$found")" && tmp="$(mktemp .argus-install.XXXXXX)" || return 1
-  if printf 'project %s\n%s\n' "$1" "$ids" >"$tmp" && mv -f "$tmp" .argus-install; then return 0; fi
+  local label="$1" started="$2" found ids tmp
+  shift 2
+  found="$(existing_volumes "$@")" && ids="$(volume_ids <<<"$found")" && tmp="$(mktemp .argus-install.XXXXXX)" || return 1
+  if { printf 'project %s\n%s\n' "$label" "$ids"; if [ "$started" = 1 ]; then echo started; fi; } >"$tmp" &&
+    mv -f "$tmp" .argus-install; then return 0; fi
   rm -f "$tmp"
   return 1
 }
 
-# check_owner DIR PROJECT [VOLUME…] — проект compose свободен или принадлежит DIR.
-# Имя проекта берётся из имени каталога: второй ./argus иначе пересоздал бы контейнеры
-# первого на его же томах, но с новыми паролями. Свои тома узнаём по контейнерам из этого
-# каталога, по отметке .argus-install или по ключу --adopt ($adopt). Здесь ничего не удаляется.
-check_owner() {
-  local target="$1" label="$2" rows row d real own=0 found ids missing
-  shift 2
-  rows="$(docker ps -a --filter "label=com.docker.compose.project=$label" \
-    --format 'oneoff={{.Label "com.docker.compose.oneoff"}} dir={{.Label "com.docker.compose.project.working_dir"}}' </dev/null)" || docker_unclear
+# scan_containers DIR PROJECT — контейнеры проекта: есть чужие — отказ, для своих own=1 и список
+# их томов в mounted. Разовый docker compose run ничего не доказывает.
+own=0 mounted=""
+scan_containers() {
+  local target="$1" label="$2" ids rows row d real mine=0
+  own=0 mounted=""
+  ids="$(docker ps -aq --filter "label=com.docker.compose.project=$label" </dev/null)" || docker_unclear
+  [ -n "$ids" ] || return 0
+  # shellcheck disable=SC2086  # список идентификаторов
+  rows="$(docker container inspect --format 'dir {{index .Config.Labels "com.docker.compose.oneoff"}} {{index .Config.Labels "com.docker.compose.project.working_dir"}}{{range .Mounts}}{{if eq .Type "volume"}}{{"\n"}}volume {{.Name}}{{end}}{{end}}' $ids </dev/null)" || docker_unclear
   while IFS= read -r row; do
-    [ -n "$row" ] || continue
-    d="${row#* dir=}"
+    case "$row" in
+      "volume "*) if [ "$mine" = 1 ]; then mounted="$mounted${row#volume }"$'\n'; fi; continue ;;
+      "dir "*) row="${row#dir }" ;;
+      *) continue ;;
+    esac
+    d="${row#* }"
     real="$(cd "${d:-/nonexistent}" 2>/dev/null && pwd -P)" || real="$d"
     if [ "$real" = "$target" ]; then
-      # Разовый docker compose run ничего не доказывает.
-      case "$row" in oneoff=True*) ;; *) own=1 ;; esac
+      case "$row" in True\ *) mine=0 ;; *) mine=1; own=1 ;; esac
       continue
     fi
     d="${d:-?}"
@@ -205,48 +231,90 @@ check_owner() {
       die "демо уже запущено из $d. Продолжайте там или удалите его: docker compose -p $label down -v" \
         "the demo already runs from $d. Use it there, or remove it: docker compose -p $label down -v"
     fi
-    die "проект compose «$label» уже занят установкой из $d, а не $target. Ничего не изменено.
+    die "проект compose «$label» уже занят установкой из $d, а не $target. Контейнеры не тронуты.
   Работать с ней: cd $d && docker compose ps
   Отдельной установке нужен каталог с другим именем (install.sh --dir); порты не должны пересекаться
   Если вы перенесли каталог сюда: docker compose -p $label down (без -v, данные останутся) и повторите с --adopt" \
-      "the compose project \"$label\" already belongs to the installation in $d, not $target. Nothing was changed.
+      "the compose project \"$label\" already belongs to the installation in $d, not $target. No containers were touched.
   To use that one: cd $d && docker compose ps
   A separate installation needs a directory with a different name (install.sh --dir); the ports must not overlap
   If you moved that directory here: docker compose -p $label down (without -v, the data stays), then try again with --adopt"
   done <<<"$rows"
-  found="$(project_volumes "$label" "$@")" || docker_unclear
-  [ -n "$found" ] || return 0
+}
+
+# check_owner DIR PROJECT [VOLUME…] — проект compose свободен или принадлежит DIR, и каждый уже
+# существующий том конфигурации — его: подключён к контейнеру из этого каталога, записан в
+# .argus-install или подтверждён ключом --adopt ($adopt). Здесь ничего не удаляется.
+check_owner() {
+  local target="$1" label="$2" found labelled="" ids line name foreign="" other=""
+  shift 2
+  scan_containers "$target" "$label"
+  found="$(existing_volumes "$@")" || docker_unclear
   if [ ! -f "$target/.env" ]; then
+    labelled="$(docker volume ls -q --filter "label=com.docker.compose.project=$label" </dev/null)" || docker_unclear
+    found="$(printf '%s\n%s\n' "$found" "$labelled" | sed '/^$/d' | sort -u)"
+  fi
+  [ -n "$found" ] || return 0
+  ids="$(volume_ids <<<"$found")" || docker_unclear
+  while IFS= read -r line; do
+    name="${line#volume }"; name="${name% *}"
+    if grep -qxF -- "$name" <<<"$mounted" || marked "$target" "$label" "$line"; then continue; fi
+    foreign="$foreign$name "
+    grep -qxF -- "$name" <<<"$labelled" || other="$other$name "
+  done <<<"$ids"
+  # Том без метки этого проекта — не остаток прежней установки, а чужой: об этом сообщение ниже.
+  if [ ! -f "$target/.env" ] && [ -z "$other" ]; then
+    # Тома, заранее созданные init-storage.sh, отмечены, но ещё не запускались — .env им не нужен.
+    if [ -z "$foreign" ] && [ "$own" = 0 ] && ! marked "$target" "$label" started; then return 0; fi
     found="$(tr '\n' ' ' <<<"$found")"
     if [ "${demo:-0}" = 1 ]; then
-      die "остались данные прежнего демо, а его .env в $target нет. Удалить их: docker compose -p $label down -v" \
-        "data from a previous demo is still here, but its .env is not in $target. Remove it: docker compose -p $label down -v"
+      die "остались данные прежнего демо ($found), а его .env в $target нет. Удалить их: docker compose -p $label down -v" \
+        "data from a previous demo is still here ($found), but its .env is not in $target. Remove it: docker compose -p $label down -v"
     fi
     die "остались тома прежней установки «$label»: $found
-а файла .env с их паролями в $target нет. Ничего не изменено.
+а файла .env с их паролями в $target нет. Контейнеры не тронуты.
   Продолжить прежнюю: запустите из её каталога или верните её .env в $target
   Отдельной установке нужен каталог с другим именем (install.sh --dir)" \
       "volumes of an earlier installation \"$label\" exist: $found
-but $target has no .env with their passwords. Nothing was changed.
+but $target has no .env with their passwords. No containers were touched.
   To continue the earlier one: run this in its directory, or put its .env back into $target
   A separate installation needs a directory with a different name (install.sh --dir)"
   fi
-  if [ "$own" = 1 ] || [ "${adopt:-0}" = 1 ]; then return 0; fi
-  ids="$(volume_ids <<<"$found")" || docker_unclear
-  missing="$ids"
-  if [ -r "$target/.argus-install" ] && grep -qxF -- "project $label" "$target/.argus-install"; then
-    missing="$(grep -vxF -f "$target/.argus-install" <<<"$ids" || true)"
-  fi
-  [ -n "$missing" ] || return 0
-  missing="$(sed -e 's/^volume //' -e 's/ [^ ]*$//' <<<"$missing" | tr '\n' ' ')"
-  die "есть тома проекта «$label»: $missing
-но не видно, что они принадлежат установке в $target. Ничего не изменено.
+  if [ -z "$foreign" ] || { [ "${adopt:-0}" = 1 ] && [ -f "$target/.env" ]; }; then return 0; fi
+  die "конфигурация проекта «$label» подключает существующие тома: $foreign
+но не видно, что они принадлежат установке в $target. Контейнеры не тронуты.
   Это её данные (установка старая, тома перенесены или восстановлены): повторите с --adopt
-  Данные другой установки: работайте из её каталога, а этой дайте другое имя (install.sh --dir)" \
-    "volumes of the project \"$label\" exist: $missing
-but nothing shows that they belong to the installation in $target. Nothing was changed.
+  Данные другой установки: работайте из её каталога, а этой дайте другое имя (install.sh --dir) и свои тома" \
+    "the configuration of the project \"$label\" uses existing volumes: $foreign
+but nothing shows that they belong to the installation in $target. No containers were touched.
   If this is its data (an older installation, moved or restored volumes): try again with --adopt
-  If the data belongs to another installation: work from its directory, and give this one another name (install.sh --dir)"
+  If the data belongs to another installation: work from its directory, and give this one another name (install.sh --dir) and its own volumes"
+}
+
+# Инвариант: ничего не запускается, пока под замком проекта не доказано, что итоговое имя проекта и
+# каждый уже существующий том итоговой конфигурации — наши.
+# start_stack КОМАНДА… — единственное место, где установка, демо и обновление запускают контейнеры:
+# читает конфигурацию с тем же окружением, что получит КОМАНДА, проверяет и сразу запускает.
+on_start=:
+start_stack() {
+  read_compose
+  case " $locked " in
+    *" $project "*) ;;
+    *) die "итоговое имя проекта — «$project», а проверено было другое:$locked. Имя не должно зависеть от версии и настроек. Контейнеры не тронуты" \
+      "the final project name is \"$project\", but a different one was checked:$locked. The name must not depend on the version or settings. No containers were touched" ;;
+  esac
+  check_owner "$(pwd -P)" "$project" ${volumes[@]+"${volumes[@]}"}
+  "$on_start"
+  "$@" </dev/null
+}
+
+# lock_project — прочитать конфигурацию, взять замок её проекта и проверить владельца.
+lock_project() {
+  read_compose
+  take_lock "$project"
+  read_compose   # под замком: до него .env и код мог менять другой процесс
+  take_lock "$project"
+  check_owner "$(pwd -P)" "$project" ${volumes[@]+"${volumes[@]}"}
 }
 
 # not_ready — через пробел сервисы, которые не отвечают на своём опубликованном порту.
@@ -346,25 +414,23 @@ add_new_settings() {
 
 # Обычная установка на готовых образах выпуска: без make и сборки.
 start_install() {
-  local pass="" fresh=0 info project volumes v busy own pinned down end port
-  read_compose
-  take_lock "$project"
-  read_compose   # под замком: до него .env мог менять другой процесс
-  take_lock "$project"
+  local pass="" fresh=0 info project volumes v busy published pinned down end port given="${APP_VERSION:-}"
+  # Версия из окружения действует на этот запуск и в .env не попадает.
+  APP_VERSION="${given:-$(cat VERSION)}"; export APP_VERSION
+  lock_project
   [ -f .env ] || fresh=1
   if [ "$(env_get ARGUS_QUICKSTART)" = 1 ]; then
     die "в $PWD уже стоит демо; для своих логов возьмите другой каталог (--dir)" \
       "$PWD already holds the demo; use another directory for your own logs (--dir)"
   fi
-  if [ -z "${APP_VERSION:-}" ]; then
+  if [ -z "$given" ]; then
     pinned="$(env_get APP_VERSION)"
     [ -z "$pinned" ] || [ "$pinned" = "$(cat VERSION)" ] ||
       die "установлена версия $pinned, а код в $PWD — $(cat VERSION). Этот скрипт не обновляет; как обновить: $manual" \
         "version $pinned is installed, but the code in $PWD is $(cat VERSION). This script does not upgrade; see $manual"
   fi
-  check_owner "$(pwd -P)" "$project" ${volumes[@]+"${volumes[@]}"}
-  own="$(docker ps --filter "label=com.docker.compose.project=$project" --format '{{.Ports}}' </dev/null)" || docker_unclear
-  busy="$(busy_ports "$own" <<<"$info")" || die "не удалось проверить порты" "could not check the ports"
+  published="$(docker ps --filter "label=com.docker.compose.project=$project" --format '{{.Ports}}' </dev/null)" || docker_unclear
+  busy="$(busy_ports "$published" <<<"$info")" || die "не удалось проверить порты" "could not check the ports"
   [ -z "$busy" ] || die "заняты порты: $busy. Освободите их и повторите" "ports in use: $busy. Free them and try again"
 
   if [ "$fresh" = 1 ]; then released init --no-up >/dev/null; else add_new_settings; fi ||
@@ -374,13 +440,10 @@ start_install() {
   if [ -n "$host" ]; then set_var CONSOLE_HOST "$host"
   elif [ "$fresh" = 1 ]; then set_var CONSOLE_HOST localhost; fi
   host="$(env_get CONSOLE_HOST)"
-  # Версия из окружения действует на этот запуск и в .env не попадает.
-  if [ -n "${APP_VERSION:-}" ]; then v=""; else APP_VERSION="$(cat VERSION)"; v=1; fi
-  export APP_VERSION
   say "→ образы $APP_VERSION" "→ images $APP_VERSION"
   docker compose pull --quiet </dev/null || die "образы $APP_VERSION не скачаны" "could not download the $APP_VERSION images"
-  [ -z "$v" ] || save_version
-  docker compose up -d --no-build </dev/null ||
+  [ -n "$given" ] || save_version
+  start_stack docker compose up -d --no-build ||
     die "контейнеры не запустились: cd $PWD && docker compose ps -a && docker compose logs" \
       "the containers did not start: cd $PWD && docker compose ps -a && docker compose logs"
   say "→ жду консоль, движок и коллектор" "→ waiting for the console, the engine and the collector"
@@ -390,7 +453,7 @@ start_install() {
       "not responding: $down. See: cd $PWD && docker compose logs $down"
     sleep 2
   done
-  mark_owner "$project" ${volumes[@]+"${volumes[@]}"} ||
+  mark_owner "$project" 1 ${volumes[@]+"${volumes[@]}"} ||
     say "не удалось записать $PWD/.argus-install; после docker compose down понадобится --adopt" \
       "could not write $PWD/.argus-install; after docker compose down you will need --adopt" >&2
   # Учётку admin консоль создаёт при первом обращении к странице входа.
@@ -418,6 +481,32 @@ The secrets are in $PWD/.env; keep a copy. Connecting log sources: docs/integrat
     say "Консоль открывается только с этой машины. Для доступа по сети запустите ещё раз с --host ИМЯ." \
       "The console opens on this machine only. For access over the network, run this again with --host NAME."
   fi
+}
+
+# Демо запускает quickstart скачанного выпуска, и прежние выпуски сами владельца не проверяют.
+start_demo() {
+  local info project volumes args=() raw=() f own_files
+  export COMPOSE_PROJECT_NAME=argus-demo
+  APP_VERSION="$(cat VERSION)"; export APP_VERSION
+  # quickstart ещё допишет .env: имена томов не должны от него зависеть.
+  own_files="${COMPOSE_FILE:-$(env_get COMPOSE_FILE)}"
+  for f in docker-compose.override.yml docker-compose.override.yaml compose.override.yml compose.override.yaml; do
+    if [ -e "$f" ]; then own_files="$f"; fi
+  done
+  if [ -n "$own_files" ]; then
+    [ -f .env ] || raw=(--env-file .env.example)
+    docker compose ${raw[@]+"${raw[@]}"} config --no-interpolate --format json </dev/null | python3 -I -c '
+import json, sys
+sys.exit(any("$" in ((v or {}).get("name") or "") for v in (json.load(sys.stdin).get("volumes") or {}).values()))' ||
+      die "демо со своими файлами compose, где имена томов зависят от переменных, не запускается" \
+        "the demo does not start with your own compose files where volume names depend on variables"
+  fi
+  lock_project
+  if [ "$adopt" = 1 ]; then args=(--adopt); fi
+  start_stack released quickstart ${args[@]+"${args[@]}"} || exit 1
+  save_version
+  read_compose
+  mark_owner "$project" 1 ${volumes[@]+"${volumes[@]}"} || true
 }
 
 # Всё в функции: оборванная загрузка через curl | bash ничего не выполнит.
@@ -472,11 +561,7 @@ main() {
   fi
 
   if [ "$demo" = 1 ]; then
-    take_lock argus-demo
-    check_owner "$(pwd -P)" argus-demo
-    released quickstart
-    save_version
-    mark_owner argus-demo || true
+    start_demo
   else
     start_install
   fi

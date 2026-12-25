@@ -38,21 +38,26 @@ hold() { if [ -e "$STATE/hold" ]; then : >"$STATE/held"; i=0; while [ -e "$STATE
 show() { [ ! -f "$STATE/$1" ] || cat "$STATE/$1"; }
 case "$*" in
   info) exit "${DOCKER_DOWN:-0}" ;;
-  "info --format"*) echo "$DOCKER_ID" ;;
+  "info --format"*) [ -z "${ID_EMPTY:-}" ] || exit 0; echo "$DOCKER_ID"; exit "${ID_FAIL:-0}" ;;
   "volume inspect "*)
     shift 4
     for v; do echo "$v $(cat "$STATE/created-$v" 2>/dev/null || echo 2026-01-01T00:00:00Z)"; done ;;
   "ps -q "*) echo running ;;   # quickstart выпуска: демо уже запущено, порты не проверять
   "version "*) echo arm64 ;;
-  "ps -a "*) show containers; exit "${PS_FAIL:-0}" ;;
+  "ps -aq "*) [ ! -s "$STATE/containers" ] || echo id1; exit "${PS_FAIL:-0}" ;;
+  "container inspect "*) show containers ;;
   "ps "*) show published ;;
   "volume ls "*--filter*) show volumes_labelled; exit "${VOLUME_FAIL:-0}" ;;
-  "volume ls "*) show volumes_labelled; show volumes_other ;;
+  "volume ls "*) show volumes_labelled; show volumes_other; exit "${VOLUME_FAIL:-0}" ;;
+  "compose "*"config --no-interpolate --format json") echo '{"volumes": {"web-auth": {"name": "x-${ARGUS_LANG}"}}}' ;;
   "compose "*"config --format json")
     [ -z "${CONFIG_FAIL:-}" ] || { echo "bad config" >&2; exit 1; }
-    [ -n "${CLICKHOUSE_PASSWORD:-}" ] || { echo "required variable is missing" >&2; exit 1; }
+    [ -n "${CLICKHOUSE_PASSWORD:-$(sed -n 's/^CLICKHOUSE_PASSWORD=//p' .env 2>/dev/null)}" ] || { echo "required variable is missing" >&2; exit 1; }
+    name="${COMPOSE_PROJECT_NAME:-$(basename "$PWD")}"
+    [ ! -e "$STATE/name-by-version" ] || name="$name-$APP_VERSION"
     cat <<JSON
-{"name": "$(basename "$PWD")", "volumes": {"data": {"name": "custom-data"}}, "services": {
+{"name": "$name", "volumes": {"clickhouse-data": {"name": "${name}_clickhouse-data"}, "web-auth": {"name": "$(cat "$STATE/web-auth" 2>/dev/null || echo "${name}_web-auth")"},
+ "new": {"name": "${name}_new"}, "data": {"name": "custom-data"}}, "services": {
  "engine": {"ports": [{"host_ip": "127.0.0.1", "target": 8090, "published": "$P_ENGINE", "protocol": "tcp"}]},
  "collector": {"ports": [{"host_ip": "127.0.0.1", "target": 8088, "published": "$P_COLLECTOR", "protocol": "tcp"},
    {"target": 2055, "published": "$P_UDP", "protocol": "udp"}]},
@@ -193,7 +198,7 @@ t_inside_argus() {
   refused --version v9.9.9 || fail "внутри ARGUS молча взята другая версия"
 }
 t_other_containers() {
-  fresh; mkdir "$work/first"; echo "oneoff=False dir=$work/first" >"$STATE/containers"
+  fresh; mkdir "$work/first"; echo "dir False $work/first" >"$STATE/containers"
   refused || fail "установка захватила контейнеры соседней"
   said "$work/first"; [ ! -e "$work/argus" ] || fail "каталог создан до проверки"
   # Код уже скачан: проверка обязана сработать и здесь.
@@ -206,13 +211,14 @@ t_other_containers() {
   cmp -s "$STATE/before" "$work/argus/.env" || fail ".env изменён до отказа"
   not_logged 'compose up' "контейнеры запущены"
   # Каталога больше нет, метки нет — всё равно не наше.
-  echo "oneoff=False dir=/no/such/dir" >"$STATE/containers"; refused || fail "захвачены контейнеры удалённого каталога"
-  echo "oneoff=False dir=" >"$STATE/containers"; refused || fail "захвачены контейнеры без каталога"
+  echo "dir False /no/such/dir" >"$STATE/containers"; refused || fail "захвачены контейнеры удалённого каталога"
+  echo "dir False " >"$STATE/containers"; refused || fail "захвачены контейнеры без каталога"
 }
 t_own_containers() {
   fresh; run || fail "установка не прошла"
   ln -s "$work/argus" "$work/link"
-  printf 'oneoff=False dir=%s\n' "$work/argus" "$work/link" >"$STATE/containers"; echo argus_data >"$STATE/volumes_labelled"
+  printf 'dir False %s\n' "$work/argus" "$work/link" >"$STATE/containers"; echo argus_clickhouse-data >"$STATE/volumes_labelled"
+  echo 'volume argus_clickhouse-data' >>"$STATE/containers"
   run || fail "повтор над своей же установкой отклонён"
 }
 t_other_volumes() {
@@ -234,7 +240,7 @@ t_docker_unclear() {
   untouched "отказ compose config"
 }
 t_other_demo() {
-  fresh; mkdir "$work/first"; echo "oneoff=False dir=$work/first" >"$STATE/containers"
+  fresh; mkdir "$work/first"; echo "dir False $work/first" >"$STATE/containers"
   refused --demo || fail "демо захватило соседнее"
   said "$work/first"; not_logged 'argus quickstart' "демо запущено"
 }
@@ -248,7 +254,7 @@ t_volumes_with_env() {
   said argus_clickhouse-data; said '--adopt'; not_logged 'compose up' "контейнеры запущены"
   cmp -s "$STATE/before" "$work/argus/.env" || fail ".env изменён до отказа"
   # Разовый контейнер из этого каталога ничего не доказывает.
-  echo "oneoff=True dir=$work/argus" >"$STATE/containers"
+  echo "dir True $work/argus" >"$STATE/containers"
   refused || fail "docker compose run принят за установку"
   rm "$STATE/containers"
   run --adopt || fail "--adopt не сработал"
@@ -259,16 +265,127 @@ t_volumes_with_env() {
   refused || fail "пересозданный том принят за свой"
   echo 2026-01-01T03:00:00+03:00 >"$STATE/created-argus_clickhouse-data"
   run || fail "то же время в другом поясе принято за другой том"
-  # Рядом появился том, которого в отметке нет.
+  # Подключён том, которого в отметке нет.
   echo argus_new >>"$STATE/volumes_labelled"; refused || fail "незнакомый том не замечен"
-  echo "oneoff=False dir=/elsewhere" >"$STATE/containers"
+  echo "dir False /elsewhere" >"$STATE/containers"
   refused --adopt || fail "--adopt отнимает контейнеры другого каталога"
 }
 t_marker_by_containers() {
   fresh; cp -R "$SRC" "$work/argus"; cp "$SRC/.env.example" "$work/argus/.env"
-  echo argus_clickhouse-data >"$STATE/volumes_labelled"; echo "oneoff=False dir=$work/argus" >"$STATE/containers"
+  printf 'argus_clickhouse-data\nargus_web-auth\n' >"$STATE/volumes_labelled"
+  # Контейнеры двух сервисов, один остановлен — docker ps -a видит оба. Тома argus_new ещё нет: его добавил выпуск.
+  printf '%s\n' "dir False $work/argus" 'volume argus_clickhouse-data' "dir False $work/argus" 'volume argus_web-auth' >"$STATE/containers"
   run || fail "старая установка с контейнерами не узнана"
   rm "$STATE/containers"; run || fail "отметка не записана"
+}
+
+# Свой контейнер есть, а override подключает чужой том.
+t_own_container_foreign_volume() {
+  fresh; cp -R "$SRC" "$work/argus"; cp "$SRC/.env.example" "$work/argus/.env"
+  printf 'argus_clickhouse-data\n' >"$STATE/volumes_labelled"; echo other_web-auth >"$STATE/volumes_other"; echo other_web-auth >"$STATE/web-auth"
+  printf '%s\n' "dir False $work/argus" 'volume argus_clickhouse-data' >"$STATE/containers"
+  refused || fail "чужой том прошёл вместе со своим контейнером"
+  said other_web-auth; if grep -q 'volumes: argus_clickhouse-data' <<<"$out"; then fail "свой том назван чужим"; fi
+  not_logged 'compose up' "контейнеры запущены"
+  # Том разового контейнера своим не становится.
+  printf '%s\n' "dir True $work/argus" 'volume other_web-auth' >>"$STATE/containers"
+  refused || fail "том docker compose run принят за свой"
+  run --adopt || fail "--adopt не сработал"
+}
+t_demo_foreign_volume() {
+  fresh; cp -R "$SRC" "$work/argus"; echo other_web-auth >"$STATE/volumes_other"; echo other_web-auth >"$STATE/web-auth"
+  refused --demo || fail "демо подключило чужой том"
+  said other_web-auth; not_logged 'argus quickstart' "демо запущено"
+  if grep -q 'down -v' <<<"$out"; then fail "предложено удалить чужой том"; fi
+}
+# quickstart ещё допишет .env, и имя тома из переменной станет другим уже после проверки.
+t_demo_floating_volume_name() {
+  local f
+  for f in docker-compose.override.yml compose.override.yaml; do
+    fresh; cp -R "$SRC" "$work/argus"; echo '{}' >"$work/argus/$f"
+    refused --demo || fail "демо запущено, а имя тома зависит от .env ($f)"
+    said 'volume names depend on variables'; not_logged 'argus quickstart' "демо запущено"
+  done
+}
+# Имя проекта зависит от настроек: замок и проверка были на другое имя.
+t_final_project_name() {
+  fresh; cp -R "$SRC" "$work/argus"; cat >"$work/argus/scripts/argus" <<'STUB'
+#!/bin/sh
+echo "argus $*" >>"$LOG"
+[ "$1" != init ] || { cp .env.example .env; : >"$STATE/name-by-version"; }
+STUB
+  refused || fail "запущен проект, который не проверяли"
+  said 'final project name'; not_logged 'compose up' "контейнеры запущены"
+}
+t_daemon_id() {
+  fresh; if ID_FAIL=1 run; then fail "отказ docker info принят"; fi
+  [ ! -e "$work/argus" ] || fail "каталог создан без замка"
+  if ID_EMPTY=1 run; then fail "пустой идентификатор принят"; fi
+  [ ! -e "$work/argus" ] || fail "каталог создан без замка"
+}
+# Настоящие docker и плагин compose; ненастоящий только демон: на pull он молчит. Скрипт убит
+# посреди pull — замок держится, пока живы docker и плагин.
+t_real_compose_lock() {
+  fresh
+  if [ -z "$REAL_DOCKER" ] || ! "$REAL_DOCKER" compose version >/dev/null 2>&1; then
+    [ -z "${CI:-}" ] || fail "в CI нет docker compose"
+    echo "SKIP: нет docker compose — замок с настоящим плагином НЕ ПРОВЕРЕН" >&2; return 0
+  fi
+  local sock="/tmp/argus-test-$$.sock" pid kids k alive
+  mkdir "$STATE/real"; ln -s "$REAL_DOCKER" "$STATE/real/docker"; export PATH="$STATE/real:$PATH"
+  python3 -I -c '
+import http.server, json, os, socketserver, sys, threading, time
+class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    def address_string(self): return "test"
+    def log_message(self, *a): pass
+    def answer(self):
+        path = self.path.split("?")[0]
+        if path.endswith("/images/create"):
+            open(sys.argv[2], "w").close()
+            time.sleep(60)
+            return
+        body, code = {}, 200
+        if path.endswith("/info"): body = {"ID": sys.argv[3], "ServerVersion": "29.0.0", "OSType": "linux"}
+        elif path.endswith("/version"): body = {"Version": "29.0.0", "ApiVersion": "1.47", "MinAPIVersion": "1.24", "Os": "linux", "Arch": "arm64"}
+        elif path.endswith("/containers/json"): body = []
+        elif path.endswith("/volumes"): body = {"Volumes": [], "Warnings": []}
+        elif "/images/" in path: body, code = {"message": "No such image"}, 404
+        data = json.dumps(body).encode()
+        self.send_response(code)
+        self.send_header("Api-Version", "1.47"); self.send_header("Ostype", "linux")
+        self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        if self.command != "HEAD": self.wfile.write(data)
+    do_GET = do_POST = do_HEAD = answer
+class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer): daemon_threads = True
+threading.Timer(120, lambda: os._exit(0)).start()
+Server(sys.argv[1], Handler).serve_forever()' "$sock" "$STATE/pulling" "$DOCKER_ID" &
+  # shellcheck disable=SC2064  # номер процесса подставляется сейчас
+  trap "kill $! 2>/dev/null; rm -f '$sock'" EXIT
+  for _ in $(seq 1 100); do [ ! -S "$sock" ] || break; /bin/sleep 0.1; done
+  export DOCKER_HOST="unix://$sock"; unset DOCKER_CONTEXT
+  cp -R "$SRC" "$work/argus"; cd "$work/argus"
+  printf 'services:\n  web:\n    image: registry.example/argus-lock-test:1\n' >docker-compose.yml
+  bash -s <"$root/install.sh" >"$STATE/first.out" 2>&1 & pid=$!
+  for _ in $(seq 1 200); do [ ! -e "$STATE/pulling" ] || break; /bin/sleep 0.1; done
+  out="$(cat "$STATE/first.out")"; [ -e "$STATE/pulling" ] || fail "настоящий compose pull не начался"
+  kids="$(ps -A -o pid=,ppid= | "$REAL_AWK" -v p="$pid" '{ up[$1] = $2 } END { for (x in up) for (y = x; y in up; y = up[y]) if (up[y] == p) { print x; break } }')"
+  [ "$(wc -l <<<"$kids")" -ge 2 ] || fail "нет процессов docker и плагина: $kids"
+  kill -9 "$pid"; wait "$pid" 2>/dev/null || true
+  for k in $kids; do kill -0 "$k" 2>/dev/null || fail "pull завершился раньше проверки"; done
+  if out="$(bash -s <"$root/install.sh" 2>&1)"; then fail "вторая установка прошла"; fi
+  said 'another process'
+  # shellcheck disable=SC2086  # список номеров процессов
+  kill -9 $kids 2>/dev/null || true
+  for _ in $(seq 1 50); do
+    alive=0; for k in $kids; do if kill -0 "$k" 2>/dev/null; then alive=1; fi; done
+    [ "$alive" = 1 ] || break; /bin/sleep 0.1
+  done
+  # Замок свободен: следующий запуск проходит дальше и отказывает уже по другой причине.
+  echo 'ARGUS_QUICKSTART=1' >>.env
+  if out="$(bash -s <"$root/install.sh" 2>&1)"; then fail "установка поверх демо"; fi
+  said 'already holds the demo'
 }
 
 wait_held() {
@@ -402,6 +519,16 @@ t_legacy_demo_modes() {
   if grep -vq '^-rw-------' "$STATE/modes"; then fail "временный файл с секретами открыт: $(sort -u "$STATE/modes")"; fi
   case "$(ls -l "$work/argus/docker-compose.yml")" in -rw-r--r--*) ;; *) fail "файлы не прочтут контейнеры" ;; esac
   env_is APP_VERSION=1.0.0-rc48
+}
+t_legacy_demo_foreign_volume() {
+  legacy || { no_legacy; return 0; }
+  # Внешний том соседней установки в override; каталог скачан, .env ещё нет — и с готовым .env демо.
+  cp -R "$SRC" "$work/argus"; echo other_web-auth >"$STATE/volumes_other"; echo other_web-auth >"$STATE/web-auth"
+  refused --demo || fail "демо $LEGACY подключило чужой том"
+  said other_web-auth; not_logged 'compose up' "контейнеры запущены"; [ ! -e "$work/argus/.env" ] || fail "создан .env"
+  sed 's/^#*ARGUS_QUICKSTART=.*//' "$SRC/.env.example" >"$work/argus/.env"; echo ARGUS_QUICKSTART=1 >>"$work/argus/.env"
+  refused --demo || fail "демо $LEGACY с .env подключило чужой том"
+  said other_web-auth; not_logged 'compose up' "контейнеры запущены"
 }
 t_legacy_wazuh_kept() {
   legacy || { no_legacy; return 0; }

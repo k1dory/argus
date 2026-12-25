@@ -140,7 +140,7 @@ func TestRestoreValidatedVolumes(t *testing.T) {
 		if option == "" {
 			// Тома новые: установка должна узнать их и после docker compose down.
 			_, claimed, _ := strings.Cut(after, "install")
-			if err != nil || !strings.Contains(claimed, "argus claim") {
+			if err != nil || !strings.Contains(claimed, "argus claim ") || !strings.Contains(claimed, "_web-auth ") || !strings.Contains(claimed, "_shipper-state ") || !strings.Contains(claimed, "_collector-state") {
 				t.Fatalf("restore failed: %v\n%s\n%s", err, trace, out)
 			}
 		} else if err == nil || strings.Contains(trace, "install") || strings.Contains(trace, "claim") {
