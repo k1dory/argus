@@ -66,13 +66,16 @@ export default async function McpPage() {
   const canWrite = agentToken.length >= API_TOKEN_MIN_LENGTH && !bearerTokenValid(agentToken, process.env.ARGUS_API_TOKEN);
   const url = `https://${process.env.CONSOLE_HOST || "localhost"}:8445/`;
 
+  // Токен подставляет Claude Code из окружения: в файле остаётся только имя переменной.
+  const mcpJson = JSON.stringify({ mcpServers: { argus: { type: "http", url, headers: { Authorization: "Bearer ${ARGUS_MCP_TOKEN}" } } } }, null, 2);
+
   return (
     <>
       <PageHeader title="MCP" subtitle={tr("Подключите своего ИИ-агента: он читает ARGUS через MCP, разбирает инциденты по инструкциям правил и пишет вывод в карточку.")} />
 
       <div className="grid gap-6 md:grid-cols-3">
-        <StatTile label={tr("MCP-сервер")} size="sm" value={alive ? tr("работает") : tr("не отвечает")} tone={alive ? "ok" : "warn"}
-          sub={alive ? <Mono>{url}</Mono> : tr("запустите его, шаг 1")} />
+        <StatTile label={tr("MCP-сервер")} size="sm" value={alive ? tr("отвечает") : tr("не отвечает")} tone={alive ? "ok" : "warn"}
+          sub={alive ? <><Mono>{url}</Mono> · {tr("контейнер отвечает; токен и доступ к данным так не проверить")}</> : tr("запустите его, шаг 1")} />
         <StatTile label={tr("Вывод агента в карточку")} size="sm" value={canWrite ? tr("включён") : tr("выключен")} tone={canWrite ? "ok" : "warn"}
           sub={canWrite ? tr("токен агента задан") : tr("задайте ARGUS_AGENT_TOKEN в .env")} />
         <StatTile label={tr("Вебхуки за 30 дней")} size="sm" value={hooks.ok ? fmtNum(hooks.data.delivered) : "—"} tone={hooks.ok && hooks.data.delivered ? "ok" : undefined}
@@ -95,8 +98,10 @@ export default async function McpPage() {
         <div className="space-y-4">
           <p className={TEXT}>{tr("На сервере, в каталоге ARGUS, запустите MCP-сервер и возьмите токен для клиентов:")}</p>
           <CodeBlock label={tr("Запуск MCP-сервера")} code={"APP_VERSION=$(cat VERSION) docker compose --profile mcp up -d mcp\ngrep '^ARGUS_MCP_HTTP_TOKEN=' .env"} />
-          <p className={TEXT}>{tr("На машине агента введите токен и добавьте сервер в Claude Code:")}</p>
-          <CodeBlock label={tr("Подключение Claude Code")} code={`read -rs ARGUS_MCP_TOKEN && export ARGUS_MCP_TOKEN\nclaude mcp add --scope user --transport http argus ${url} \\\n  --header "Authorization: Bearer $ARGUS_MCP_TOKEN"`} />
+          <p className={TEXT}>{tr("На машине агента введите токен:")}</p>
+          <CodeBlock label={tr("Ввод токена")} code="read -rs ARGUS_MCP_TOKEN && export ARGUS_MCP_TOKEN" />
+          <p className={TEXT}>{tr("Затем добавьте сервер в Claude Code:")}</p>
+          <CodeBlock label={tr("Подключение Claude Code")} code={`claude mcp add --scope user --transport http argus ${url} \\\n  --header "Authorization: Bearer $ARGUS_MCP_TOKEN"`} />
           <div className="grid gap-4 xl:grid-cols-2">
             <div className="min-w-0 space-y-2">
               <h3 className="text-[13px] text-foreground">Codex · <Mono>~/.codex/config.toml</Mono></h3>
@@ -111,6 +116,7 @@ export default async function McpPage() {
             <li>{tr("Агент на другой машине: порт 8445 по умолчанию открыт только на самом сервере. Задайте в .env ")}<Mono>MCP_BIND=0.0.0.0</Mono>{tr(" и сети клиентов ")}<Mono>MCP_ALLOWED_NETS</Mono>{tr(", затем ")}<Mono>APP_VERSION=$(cat VERSION) docker compose up -d caddy</Mono>.</li>
             <li>{tr("Сертификат по умолчанию выпускает сам ARGUS. Скопируйте его корень командой ")}<Mono>docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt argus-ca.crt</Mono>{tr(" и запускайте Claude Code с ")}<Mono>NODE_EXTRA_CA_CERTS=$PWD/argus-ca.crt</Mono>.</li>
             <li>{tr("Модель в облаке: задайте отдельный ")}<Mono>ARGUS_MCP_TRIAGE_TOKEN</Mono>{tr(" и дайте агенту его. Имена и логины уйдут в модель псевдонимами.")}</li>
+            <li>{tr("Сменили токен в .env — пересоздайте контейнеры, иначе они работают со старым:")}{" "}<Mono>APP_VERSION=$(cat VERSION) docker compose --profile mcp up -d web mcp</Mono>.</li>
             <li>{tr("Токен MCP открывает весь журнал на чтение, а если включён вывод агента, то и запись вывода. Claude Code хранит его в своих настройках открытым текстом.")}</li>
           </ul>
           <Pairs head={[tr("Инструмент"), tr("Что даёт агенту")]} rows={TOOLS} />
@@ -121,6 +127,7 @@ export default async function McpPage() {
         <div className="space-y-4">
           <p className={TEXT}>{tr("Скилл argus-incident учит агента проходить всю цепочку атаки и собирать два файла: HTML-отчёт с путём атаки и постмортем в Markdown. Нужен python3.")}</p>
           <CodeBlock label={tr("Установка скилла")} code={`mkdir -p ~/.claude/skills\ncurl -fsSL ${REPO}/archive/refs/heads/main.tar.gz \\\n  | tar -xz -C ~/.claude/skills --strip-components=2 argus-main/skills/argus-incident`} />
+          <p className={TEXT}>{tr("Перед сборкой отчёта скилл проверяет через argus-mcp, не идёт ли слепой разбор. Для этого нужны ~/argus-agent/mcp.json из шага 3 и ARGUS_MCP_TOKEN в окружении.")}</p>
           <p className={TEXT}>{tr("Проверьте, что всё подключилось:")}</p>
           <CodeBlock label={tr("Проверка скилла")} code={tr("claude \"Разбери INC-12: отчёт по атаке и постмортем\"")} />
           <p className={TEXT}>{tr("В отчёте настоящие имена и адреса, и это черновик: перед рассылкой его должен прочитать человек.")}</p>
@@ -129,17 +136,22 @@ export default async function McpPage() {
 
       <Panel id="webhook" label={tr("3. Запускать агента вебхуком")}>
         <div className="space-y-4">
-          <p className={TEXT}>{tr("Вебхук — это запрос, который ARGUS сам отправляет на ваш адрес, когда появился инцидент. В комплекте скилла есть готовый приёмник: он проверяет подпись, запускает агента с номером инцидента и собирает отчёт в ~/argus-agent/argus-reports.")}</p>
-          <p className={TEXT}>{tr("На машине агента введите общий секрет (от 32 символов, например из openssl rand -hex 32) и запустите приёмник:")}</p>
-          <CodeBlock label={tr("Запуск приёмника")} code={`mkdir -p ~/argus-agent && cd ~/argus-agent\nread -rs ARGUS_WEBHOOK_SECRET && export ARGUS_WEBHOOK_SECRET\npython3 ~/.claude/skills/argus-incident/webhook.py --listen 0.0.0.0:8787 \\\n  --cert /etc/argus-agent/agent.crt --key /etc/argus-agent/agent.key -- \\\n  claude -p ${tr("\"Разбери {id} скиллом argus-incident и запиши вывод\"")} \\\n  --permission-mode dontAsk --tools "Skill,Read,Write,Edit" \\\n  --allowedTools "mcp__argus,Skill,Edit(/argus-reports/**)"`} />
+          <p className={TEXT}>{tr("Вебхук — это запрос, который ARGUS сам отправляет на ваш адрес, когда появился инцидент. В комплекте скилла есть готовый приёмник: он проверяет подпись, сохраняет задание на диск, запускает агента с номером инцидента и собирает отчёт в ~/argus-agent/argus-reports.")}</p>
+          <p className={TEXT}>{tr("На машине агента создайте каталог и настройку MCP. Токена в файле нет, он берётся из окружения:")}</p>
+          <CodeBlock label={tr("Настройка MCP для агента")} code={`mkdir -p ~/argus-agent && cd ~/argus-agent\ncat > mcp.json <<'EOF'\n${mcpJson}\nEOF`} />
+          <p className={TEXT}>{tr("Введите по очереди токен MCP и общий секрет вебхука (от 32 символов, например из openssl rand -hex 32):")}</p>
+          <CodeBlock label={tr("Ввод секретов")} code="read -rs ARGUS_MCP_TOKEN && read -rs ARGUS_WEBHOOK_SECRET && export ARGUS_MCP_TOKEN ARGUS_WEBHOOK_SECRET" />
+          <p className={TEXT}>{tr("Запустите приёмник. Нужен Claude Code 2.1.248 или новее:")}</p>
+          <CodeBlock label={tr("Запуск приёмника")} code={`python3 ~/.claude/skills/argus-incident/webhook.py --dir ~/argus-agent --listen 0.0.0.0:8787 \\\n  --cert /etc/argus-agent/agent.crt --key /etc/argus-agent/agent.key -- \\\n  claude -p ${tr("\"Разбери {id} скиллом argus-incident и запиши вывод\"")} \\\n  --restricted --strict-mcp-config --mcp-config ~/argus-agent/mcp.json \\\n  --plugin-dir ~/.claude/skills/argus-incident --no-session-persistence \\\n  --permission-mode dontAsk --tools "Skill,Write" \\\n  --allowedTools "mcp__argus" "Skill(argus-incident:argus-incident)" "Edit(/report.json)"`} />
           <p className={TEXT}>{tr("На сервере ARGUS добавьте в .env адрес приёмника и тот же секрет:")}</p>
           <CodeBlock label={tr("Настройка вебхука")} code={"ARGUS_WEBHOOK_URL=https://agent.example.org:8787/\nARGUS_WEBHOOK_SECRET=…"} />
           <CodeBlock label={tr("Применить настройку")} code="APP_VERSION=$(cat VERSION) docker compose up -d engine" />
           <Pairs head={[tr("Заголовок"), tr("Зачем")]} rows={HEADERS} />
           <ul className={`list-disc space-y-2 pl-5 ${TEXT}`}>
             <li>{tr("Адрес — только https с сертификатом от публичного центра. Приёмник на той же машине можно оставить на http: ")}<Mono>ARGUS_WEBHOOK_ALLOW_HTTP=true</Mono>{tr(", но адрес 127.0.0.1 из контейнера не виден: какой указать, написано в руководстве.")}</li>
-            <li>{tr("Приёмник не ответил — ARGUS сделает до восьми попыток с растущей паузой.")}</li>
-            <li>{tr("Агент читает журнал, а туда пишет и атакующий. Поэтому в команде узкие права: доступ к ARGUS, запись только в argus-reports, чтение только в каталоге запуска, без командной строки. Ключ TLS и другие секреты в этом каталоге не храните. Не расширяйте их и запускайте приёмник отдельным пользователем, а порт откройте только серверу ARGUS.")}</li>
+            <li>{tr("Приёмник не ответил — ARGUS сделает до восьми попыток с растущей паузой, это около четырёх минут. Долгий разбор от них не зависит: приёмник отвечает сразу, как только сохранил задание, и после перезапуска продолжает.")}</li>
+            <li>{tr("Перед сборкой отчёта приёмник спрашивает у ARGUS, не идёт ли слепой разбор. Пока не ответил человек или ARGUS недоступен, отчёт ждёт. Команда для сборки лежит рядом, в STATUS.txt.")}</li>
+            <li>{tr("Агент читает журнал, а туда пишет и атакующий. Поэтому у него узкие права: инструменты ARGUS и запись одного файла report.json в пустой каталог. Командной строки, чтения файлов и ваших настроек Claude Code у него нет. Не расширяйте эти права, запускайте приёмник отдельным пользователем, а порт откройте только серверу ARGUS.")}</li>
           </ul>
         </div>
       </Panel>

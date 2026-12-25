@@ -34,7 +34,8 @@ trial run: submit verdicts only, do not write reports.
 
 ## 2. Write report.json
 
-Put it in a new directory, `argus-reports/INC-12/`, unless the user names another place.
+Put it in a new directory, `argus-reports/INC-12/`, unless the user names another place. If you have
+no shell, the webhook receiver started you: write exactly `report.json` in the current directory.
 
 ```json
 {
@@ -100,23 +101,29 @@ Rules for the content:
 
 ## 3. Render and check
 
-If you have no shell, the receiver of the webhook started you: write `report.json` to
-`argus-reports/<the incident you were given>/`, check it against section 2 and stop there. The
-receiver renders it.
+If you have no shell, check `report.json` against section 2 and stop there: the receiver renders it.
+Otherwise run
 
 ```sh
 python3 <this skill's directory>/render.py argus-reports/INC-12/report.json
 ```
 
-It writes `incident.html` and `postmortem.md` beside the JSON. If it rejects the file, it lists
-every problem: fix the JSON, never the output. Before you answer, compare each step's time, host and
-numbers with the tool answers once more.
+It puts `incident.html` and `postmortem.md` into a new directory beside the JSON and prints their paths; the
+link `current` leads to the newest one, earlier ones stay as they are. If it
+rejects the file, it lists every problem: fix the JSON, never the output. Before you answer, compare
+each step's time, host and numbers with the tool answers once more.
 
-Tell the user the conclusion, what is not proven, and where the files are. Mention that:
+Before building, the script asks ARGUS about every incident whose number is anywhere in the report, so name
+an incident by its number whenever you write about it; the address of argus-mcp is in
+`~/argus-agent/mcp.json` (`--mcp-config` for another file). If it says that the report is not built, tell
+the user why and that `STATUS.txt` holds the command for later. If an incident is in blind review
+(`verdict_hidden: true` in its card), do not state your conclusion: a person must decide first.
+`--without-server` is for a person in a terminal; never run it yourself or work around it.
+
+Otherwise tell the user the conclusion, what is not proven, and where the files are. Mention that:
 
 - the report holds real names and addresses, so it stays inside the organisation; with the `triage`
   profile of argus-mcp it holds pseudonyms (`subj-…`, `host-…`) instead;
-- it is a draft until a person has reviewed it. If the card has `verdict_hidden: true`, the incident is in
-  blind review: the person assigned to it should give their answer before reading the report.
+- it is a draft until a person has reviewed it.
 
 Do not upload, send or commit the files unless the user asks.
