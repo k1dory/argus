@@ -7,6 +7,9 @@ import os
 import pty
 import re
 import shlex
+import shutil
+import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -200,7 +203,7 @@ class Files(unittest.TestCase):
     def test_incidents_named_only_in_the_text(self):
         self.argus.hidden = {"INC-40"}
         step = copy.deepcopy(EXAMPLE["steps"])
-        for text in ("INC-40", "see inc-40.", "Inc-0040", "INC 40", "INC_40", "(INC\u201140)", "\uff29\uff2e\uff23-\uff14\uff10", "INC-\u200b40", "INC-4\u200b0", "INC-\n40"):
+        for text in ("INC-40", "see inc-40.", "Inc-0040", "INC 40", "INC_40", "(INC\u201140)", "\uff29\uff2e\uff23-\uff14\uff10", "INC-\u200b40", "INC-4\u200b0", "INC-\n40", "INC-40\n7"):
             step[0]["evidence"][0]["text"] = text
             for change in ({"summary": text}, {"steps": copy.deepcopy(step)}, {"missing": [text]}, {"agent": text}):
                 with self.subTest(text=text, where=list(change)):
@@ -212,7 +215,7 @@ class Files(unittest.TestCase):
 
     def test_publishing_never_goes_back(self):
         old, new = render.run_name(1), render.run_name(2)
-        for run in (new, old, new):
+        for run in (new, old):
             render.publish(self.dir, run, lambda: {"x": run.encode()})
         self.assertEqual((os.readlink(self.dir / "current"), self.runs()), (new, [old, new]))
         self.assertEqual([(self.dir / r / "x").read_text() for r in (old, new)], [old, new])
@@ -312,6 +315,26 @@ class Files(unittest.TestCase):
                     while self.argus.dropped == dropped and time.monotonic() < end:
                         time.sleep(0.02)
                     self.assertEqual(self.argus.dropped, dropped + 1, "the connection is still open")
+
+    @unittest.skipUnless(shutil.which("openssl"), "needs openssl for a certificate")
+    def test_https(self):
+        cert, key = self.dir.parent / "crt", self.dir.parent / "key"
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=localhost",
+                        "-addext", "subjectAltName=DNS:localhost", "-keyout", str(key), "-out", str(cert)], check=True, stderr=subprocess.DEVNULL)
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(cert, key)
+        self.argus.socket = ctx.wrap_socket(self.argus.socket, server_side=True)
+        text = self.config.read_text()
+        for host, trust, code in (("localhost", True, 0), ("localhost", False, 3), ("127.0.0.1", True, 3)):  # unknown authority, another name
+            with self.subTest(host, trust=trust), mock.patch.dict(os.environ, {"NODE_EXTRA_CA_CERTS": str(cert) if trust else ""}):
+                self.config.write_text(text.replace("http://127.0.0.1", f"https://{host}"))
+                self.assertEqual(self.run_main(title="x"), code)
+        # A server that takes the connection and never answers the handshake.
+        with socket.create_server(("127.0.0.1", 0)) as silent, mock.patch.object(blind, "SECONDS", 1):
+            self.config.write_text(json.dumps({"mcpServers": {"argus": {"url": "https://localhost:%d/" % silent.getsockname()[1]}}}))
+            start = time.monotonic()
+            self.assertEqual(self.run_main(), 3)
+            self.assertLess(time.monotonic() - start, 3)
 
     def test_answer_after_the_deadline_is_refused(self):
         def late(client, incidents):

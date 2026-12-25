@@ -809,6 +809,12 @@ class Process(Base):
         p = subprocess.run([sys.executable, "-B", str(HERE / "supervisor.py"), "1", *self.argv(NOTE + "note(inc)")], stdin=subprocess.DEVNULL)
         self.assertEqual((p.returncode, self.notes()), (-signal.SIGTERM, []))  # an interruption, not an end
 
+    def test_exit_code_of_the_agent(self):
+        for agent, code in (("raise SystemExit(3)", 3), ("import os; os.kill(os.getpid(), 9)", 137), ("import os; os.kill(os.getpid(), 15)", -15)):
+            p = subprocess.Popen([sys.executable, "-B", str(HERE / "supervisor.py"), "1", sys.executable, "-c", agent], stdin=subprocess.PIPE)
+            self.assertEqual(p.wait(20), code)
+            p.stdin.close()
+
     def test_deep_leftovers_do_not_hold_the_work(self):
         self.leave_and_run("fd = os.open('.', os.O_RDONLY)\n"
                            "for i in range(700):\n    os.mkdir('d', dir_fd=fd); new = os.open('d', os.O_RDONLY, dir_fd=fd); os.close(fd); fd = new")

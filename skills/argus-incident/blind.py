@@ -204,8 +204,7 @@ def why_wait(incidents, config):
     thread.start()
     try:
         answer = answers.get(timeout=SECONDS)
-        client.left()  # an answer that came too late is no answer
-        thread.join(min(1, client.left()))
+        thread.join(min(1, client.left()))  # left() raises: an answer that came too late is no answer
         return answer
     except (queue.Empty, Unknown):
         return unsure("argus-mcp answers too slowly")

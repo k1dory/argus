@@ -68,7 +68,7 @@ class Handler(BaseHTTPRequestHandler):
         if "id" not in m:
             self.end_headers()
             return
-        body = json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": s.answer(m["method"], m["params"])}).encode()
+        body = json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": s.answer(m["method"], m.get("params", {}))}).encode()
         self.send_header("Content-Type", "text/event-stream" if s.sse else "application/json")
         self.end_headers()
         self.wfile.write(s.raw or (b"event: message\ndata: " + body + b"\n\n" if s.sse else body))
