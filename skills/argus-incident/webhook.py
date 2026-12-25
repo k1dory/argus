@@ -22,6 +22,7 @@ in its process group end with the receiver; a process that leaves the group does
 POSIX, Python 3.9+, standard library only.
 """
 import argparse
+import contextlib
 import errno
 import fcntl
 import hashlib
@@ -60,6 +61,7 @@ SEEN_SECONDS = 3 * 24 * 3600  # longer than a signed request stays acceptable: 2
 STOP_SECONDS = supervisor.GRACE + 10  # after that the supervisor itself is in trouble
 RETRY_FIRST, RETRY_MAX = 1, 60  # seconds between attempts to save something on a failing disk
 CLEAN_SECONDS = 30
+NOT_STARTABLE = (errno.ENOENT, errno.EACCES, errno.ENOEXEC)  # the command is wrong, waiting will not help
 MANUAL = "https://github.com/k1dory/argus/blob/main/docs/manual.md, section «Страница «MCP» и приёмник вебхука»"
 OPT_OUT = "ARGUS_ALLOW_UNSAFE_AGENT_COMMAND"
 
@@ -288,7 +290,7 @@ class Spool:
         self.seen.pop(JOB_NAME.fullmatch(name)[2], None)
 
     def own(self, name):
-        """The lock of one job, or None while an agent of an earlier receiver may still work on it."""
+        """The lock of one job, or None while an earlier agent may still work on it."""
         private_dir(self.run_dir / name)
         fd = os.open(self.run_dir / name / "lock", os.O_RDWR | os.O_CREAT, 0o600)
         try:
@@ -455,7 +457,7 @@ class Receiver(ThreadingHTTPServer):
         if lock is None:
             if name not in self.waiting:
                 self.waiting.add(name)
-                log(f"{incident}: an agent of the previous receiver is still running, the job waits; if it hangs, stop that agent")
+                log(f"{incident}: an earlier agent is still running, the job waits; if it hangs, stop that agent")
             self.pause(name, RETRY_FIRST)
             return False
         home = self.spool.run_dir / name
@@ -491,18 +493,21 @@ class Receiver(ThreadingHTTPServer):
                 return True
             # A new directory each time: nothing to read there and no report of an earlier run.
             cwd = Path(tempfile.mkdtemp(prefix="work-", dir=home))
-            # Counted before the run: a job that takes the receiver down must not do it forever. An attempt
-            # that did not come to a start is taken back, or, if even that fails, used by the next try.
+            # Every start is counted: a job that takes the receiver down must not do it forever. If the agent
+            # was not started, the next try uses the same mark, even if this one could not be removed.
             mark = self.reserved.setdefault(name, home / f"attempt-{len(marks) + 1}")
             try:
-                mark.touch(mode=0o600)
-                render.fsync_dir(home)
-                agent = self.start_agent(incident, cwd, lock)
-            except OSError:
-                mark.unlink(missing_ok=True)
+                over = self.run_agent(incident, cwd, lock, mark)
+            except OSError as err:
+                log(f"{incident}: the agent was not started: {err.strerror}: {self.command[0]}")
+                if err.errno in NOT_STARTABLE:
+                    # The name puts it before the report of the same job, which will take its place.
+                    render.publish(self.reports / incident, render.run_name(int(name[:20]))[:-1] + "-pending", lambda: render.status(
+                        f"No report yet. The agent was not started: {err.strerror}: {self.command[0]}\n"
+                        "The job waits. Correct the launch command and restart the receiver."))
                 raise
             del self.reserved[name]
-            if not self.watch(incident, agent):
+            if not over:
                 log(f"{incident}: interrupted, will start again")
                 return False
             self.ended[name] = cwd
@@ -541,43 +546,58 @@ class Receiver(ThreadingHTTPServer):
             return files
         render.publish(out, run, make)
 
-    def start_agent(self, incident, cwd, lock):
+    def run_agent(self, incident, cwd, lock, mark):
+        """True when the run is over: the agent has ended by itself or was too slow, and the supervisor has
+        confirmed that nothing of it is left. False when it was interrupted or there is no confirmation: the
+        job stays, and its lock shows when that agent is gone. OSError when the agent was not started."""
         # The agent does not need the webhook secret.
         env = {k: v for k, v in os.environ.items() if k not in ("ARGUS_WEBHOOK_SECRET", "OLDPWD")}
         env["PWD"] = str(cwd)
         # Its answer repeats the verdict, and the log may be read by the person in a blind review.
         output = None if self.show_output else subprocess.DEVNULL
-        argv = [sys.executable, "-B", supervisor.__file__, str(lock), *(a.replace("{id}", incident) for a in self.command)]
-        # Start only what has not been asked to stop yet. Never inherited: see supervisor.py for the pipe.
-        return subprocess.Popen(argv, env=env, cwd=cwd, stdin=subprocess.PIPE, stdout=output, stderr=output,
-                                start_new_session=True, pass_fds=(lock,))
-
-    def watch(self, incident, agent):
-        """True when the agent has ended by itself or was too slow, False when it was interrupted."""
-        log(f"{incident}: agent started")
-        deadline, late, asked = time.monotonic() + self.timeout, False, None
-        with agent.stdin as pipe:
+        argv = [sys.executable, "-B", supervisor.__file__, str(lock), str(mark), *(a.replace("{id}", incident) for a in self.command)]
+        ours, theirs = socket.socketpair()
+        with ours:
+            with theirs:
+                process = subprocess.Popen(argv, env=env, cwd=cwd, stdin=theirs, stdout=output, stderr=output,
+                                           start_new_session=True, pass_fds=(lock,))
+            ours.settimeout(0.2)
+            deadline, late, asked, said = time.monotonic() + self.timeout, False, None, b""
             while True:
                 try:
-                    code = agent.wait(0.2)
+                    got = ours.recv(64)
+                    if not got:
+                        break
+                    said += got
+                    if got.startswith(b"started"):
+                        log(f"{incident}: agent started")
+                except socket.timeout:
+                    pass
+                except OSError:
                     break
-                except subprocess.TimeoutExpired:
-                    now = time.monotonic()
-                    if asked is None and (self.stopping or now >= deadline):
-                        late, asked = not self.stopping, now
-                        pipe.close()
-                    elif asked and now - asked > STOP_SECONDS:
-                        log(f"{incident}: the agent cannot be stopped")
-                        if self.stopping:
-                            return False
-                        asked = now
+                now = time.monotonic()
+                if asked is None and (self.stopping or now >= deadline):
+                    late, asked = not self.stopping, now
+                    with contextlib.suppress(OSError):
+                        ours.shutdown(socket.SHUT_WR)
+                elif asked and now - asked > STOP_SECONDS:
+                    log(f"{incident}: the agent cannot be stopped")
+                    if self.stopping:
+                        return False
+                    asked = now
+        process.wait()
+        word, _, code = said.decode().strip().rpartition("\n")[2].partition(" ")
+        if word == "failed":
+            raise OSError(int(code), os.strerror(int(code)))
         if late:
             log(f"{incident}: agent failed: stopped after {self.timeout} s")
-            return True
-        if asked or code < 0:  # below zero: the supervisor was killed, its agent may still be alive
+        if word != "ended":
             return False
-        log(f"{incident}: agent finished, exit code {code}" if code != 127 else f"{incident}: agent failed: the command was not found")
-        return True
+        # SIGTERM that the receiver has not asked for: somebody stops everything at once, as systemd does.
+        if late or asked is None and code not in ("-15", "143"):
+            log(f"{incident}: agent finished, exit code {code}")
+            return True
+        return False
 
     def stop(self):
         """No new hooks, no new jobs, no agent left behind. The interrupted job stays in the spool."""

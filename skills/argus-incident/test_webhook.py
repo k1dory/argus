@@ -372,7 +372,7 @@ class Hook(Base):
         restarted. What the rename has already made visible must not count, start or accept anything twice."""
         job, home, out = "argus-spool/jobs", "argus-spool/run/*", "argus-reports/INC-7"
         # Directory, how many syncs of it succeed first, whether the agent leaves a report.
-        cases = [("argus-spool/run", 0, True), (home, 0, True), (home, 1, True), (home, 2, True), ("argus-reports", 0, True), (out + "/.new-*", 0, True),
+        cases = [("argus-spool/run", 0, True), (home, 0, True), (home, 1, True), ("argus-reports", 0, True), (out + "/.new-*", 0, True),
                  (out, 0, True), (out, 1, True), ("argus-spool/done", 0, True), (job, 0, True), (job, 1, True), (job, 0, False), (job, 1, False), (job, 2, False)]
         real = os.fsync
         for i, (pattern, skip, leaves) in enumerate(cases):
@@ -419,22 +419,91 @@ class Hook(Base):
                     self.stop()
 
     def test_attempts_are_bounded_without_a_restart(self):
-        self.start(NOTE + "note(inc); os.kill(os.getppid(), signal.SIGKILL)")  # an agent that kills its supervisor
-        self.assertEqual(self.post(hook()), 202)
-        self.assertEqual(self.calls(), ["INC-7"] * webhook.MAX_ATTEMPTS)
-        self.assertIn("interrupted too many times", self.status())
+        """None of these is an end of the investigation, and none may go on for ever."""
+        for i, end in enumerate(("os.kill(os.getppid(), signal.SIGKILL)", "os.kill(os.getpid(), signal.SIGTERM)",
+                                 "signal.signal(signal.SIGTERM, lambda *_: os._exit(0)); os.kill(os.getppid(), signal.SIGTERM); time.sleep(60)")):
+            with self.subTest(end):
+                self.log.write_text("")
+                self.start(NOTE + "note(inc); " + end)
+                self.assertEqual(self.post(hook(delivery=str(i))), 202)
+                self.assertEqual(self.calls(), ["INC-7"] * webhook.MAX_ATTEMPTS)
+                self.assertIn("interrupted too many times", self.status())
+                self.stop()
 
-    def test_attempt_that_cannot_be_taken_back_is_used(self):
-        """Neither the agent starts nor the mark can be removed: the next try takes the same attempt."""
-        self.start(self.write_report(report(), "note(str(sorted(x for x in os.listdir('..') if x.startswith('attempt-'))))"))
+    def broken_supervisor(self, code):
+        """The real supervisor with something broken inside; runs is the number of its start."""
+        script, starts = self.dir / "broken.py", self.dir / "starts"
+        starts.write_text("")
+        script.write_text(f"import errno, os, subprocess, sys; sys.path.insert(0, {str(HERE)!r}); import supervisor\n"
+                          f"open({str(starts)!r}, 'a').write('x'); runs = os.path.getsize({str(starts)!r})\n"
+                          "def failing(real, times, code):\n    def f(*a, **kw):\n        if runs <= times: raise OSError(code, 'x')\n"
+                          f"        return real(*a, **kw)\n    return f\n{code}\nsys.exit(supervisor.main(sys.argv))\n")
+        broken = mock.patch.object(webhook.supervisor, "__file__", str(script))
+        broken.start()
+        self.addCleanup(broken.stop)
+
+    COUNT = "note(str(sorted(x for x in os.listdir('..') if x.startswith('attempt-'))))"
+
+    def test_agent_that_cannot_be_started_for_a_while(self):
         n = webhook.MAX_ATTEMPTS + 2
-        with mock.patch.object(webhook.Receiver, "start_agent", failing(webhook.Receiver.start_agent, n)), \
-                mock.patch.object(Path, "unlink", failing(Path.unlink, n)):
-            self.srv.spool.add("d1", "INC-7")
-            with self.srv.changed:
-                self.srv.changed.notify_all()
-            self.assertEqual(self.calls(), ["['attempt-1']"])
-        self.assertEqual(self.shown(), self.READY)
+        popen = "subprocess.Popen = failing(subprocess.Popen, {}, errno.{})"
+        for code in (popen.format(n, "EAGAIN"), popen.format(n, "ENOMEM"), popen.format(n, "EIO"), f"os.fsync = failing(os.fsync, {n}, errno.EIO)",
+                     popen.format(n, "EAGAIN") + f"; os.unlink = failing(os.unlink, {n}, errno.EIO)"):  # the mark stays: it is used again
+            with self.subTest(code):
+                self.log.write_text("")
+                self.broken_supervisor(code)
+                self.start(self.write_report(report(), self.COUNT))
+                self.assertEqual(self.post(hook(delivery=code)), 202)
+                self.assertEqual(self.calls(), ["['attempt-1']"])
+                self.assertEqual((self.dir / "starts").stat().st_size, n + 1)
+                self.assertEqual(self.post(hook(delivery=code)), 200)
+                self.assertEqual(self.shown(), self.READY)
+                self.assertNotIn("pending", "".join(self.runs()))
+                self.stop()
+
+    def test_wrong_command_is_visible_and_the_job_waits(self):
+        agent = self.dir / "agent"
+        for i, (spoil, why) in enumerate(((lambda: agent.unlink(), "No such file"), (lambda: agent.chmod(0o600), "Permission denied"))):
+            for restart in (True, False):
+                with self.subTest(why, restart=restart):
+                    self.log.write_text("")
+                    agent.write_text("")
+                    argv = [str(agent), str(self.log), "look at {id}"]
+                    with mock.patch.object(self, "argv", lambda code: argv):
+                        self.start("")
+                    spoil()
+                    self.assertEqual(self.post(hook(delivery=f"{i}{restart}")), 202)
+                    current = self.reports / "INC-7/current"
+                    until(lambda: current.exists() and os.readlink(current).endswith("-pending"))
+                    self.assertIn(why, self.status())
+                    self.assertIn(f"INC-7: the agent was not started: {why}", self.out.getvalue())
+                    time.sleep(0.5)
+                    self.assertEqual((len(self.files("jobs")), self.shown()), (1, ["STATUS.txt"]))
+                    good = f"#!{sys.executable}\n" + self.write_report(report(), self.COUNT)
+                    if restart:
+                        self.stop()
+                        self.start(self.write_report(report(), self.COUNT))
+                    else:
+                        fixed = self.dir / "fixed"
+                        fixed.write_text(good)
+                        fixed.chmod(0o700)
+                        fixed.replace(agent)
+                    self.assertEqual(self.calls(), ["['attempt-1']"])
+                    self.assertEqual(self.shown(), self.READY)
+                    self.stop()
+
+    def test_run_is_over_only_when_the_supervisor_has_said_so(self):
+        """The agent is too slow, kills its supervisor when asked to stop, and lives on."""
+        self.start(NOTE + "note('start ' + str(os.getpid()))\nif len(open(sys.argv[1]).readlines()) == 1:\n"
+                          "    signal.signal(signal.SIGTERM, lambda *_: (os.kill(os.getppid(), signal.SIGKILL), note('asked')))\n"
+                          "    while not os.path.exists(sys.argv[1] + '.end'): time.sleep(0.05)\n    note('end')", timeout=2)
+        self.assertEqual([self.post(hook(delivery=d)) for d in ("d1", "d2")], [202, 202])
+        until(lambda: "asked" in self.notes())
+        until(lambda: "still running, the job waits" in self.out.getvalue())
+        time.sleep(0.5)
+        self.assertEqual(([x.split()[0] for x in self.notes()], len(self.files("jobs"))), (["start", "asked"], 2))
+        (self.dir / "calls.end").touch()
+        self.assertEqual([x.split()[0] for x in self.calls()], ["start", "asked", "end", "start", "start"])
 
     def test_disk_full_of_the_files_of_the_agent(self):
         """Nothing can be written, synced or moved until they are gone. Another incident waits its turn only."""
@@ -817,7 +886,7 @@ class Process(Base):
     def test_killed_at_every_step(self):
         """SIGKILL around each step. The next receiver finishes the job, and an agent whose report was taken is not repeated."""
         spool = "webhook.Spool"
-        steps = [((spool, "own", 1), 1), ((spool, "read", 1), 1), (("webhook.Receiver", "start_agent", 1), (1, (1, 2))),
+        steps = [((spool, "own", 1), 1), ((spool, "read", 1), 1), (("webhook.Receiver", "run_agent", 1), (1, 2)),
                  (("webhook", "take_report", 1), (2, 1)), ((spool, "free", 1), 1), (("webhook.blind", "why_wait", 1), 1),
                  (("render", "publish", 1), 1), (("render", "run_name", 1), 1), (("os", "rename", 2), 1), (("os", "symlink", 1), 1),
                  (("os", "replace", 3), 1), ((spool, "finish", 1), 1), ((spool, "free", 2), 1)]
@@ -863,11 +932,11 @@ class Process(Base):
         code = ("import os, signal, sys, time; import supervisor; supervisor.GRACE = 1\n"
                 "real = os.killpg\ndef killpg(pid, sig):\n"
                 "    try: os.kill(pid, 0); print('held', flush=True)\n    except ProcessLookupError: print('free', flush=True)\n    real(pid, sig)\n"
-                "os.killpg = killpg; sys.exit(supervisor.main(['', '1', *sys.argv[1:]]))")
+                "os.killpg = killpg; supervisor.main(['', '1', *sys.argv[1:]])")
         for agent, close, signals in (("pass", False, 1), ("import time; time.sleep(60)", True, 2),
                                       ("import signal, time; signal.signal(15, signal.SIG_IGN); print('up', flush=True); time.sleep(60)", True, 2)):
             with self.subTest(agent):
-                p = subprocess.Popen([sys.executable, "-B", "-c", code, sys.executable, "-c", agent], cwd=HERE, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+                p = subprocess.Popen([sys.executable, "-B", "-c", code, str(self.dir / "mark"), sys.executable, "-c", agent], cwd=HERE, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
                 if close:
                     time.sleep(1)
                     p.stdin.close()
@@ -877,15 +946,37 @@ class Process(Base):
                 p.stdin.close()
                 self.assertEqual([x for x in lines if x != "up"], ["held"] * signals)
 
-    def test_agent_is_not_started_when_it_is_already_time_to_stop(self):
-        p = subprocess.run([sys.executable, "-B", str(HERE / "supervisor.py"), "1", *self.argv(NOTE + "note(inc)")], stdin=subprocess.DEVNULL)
-        self.assertEqual((p.returncode, self.notes()), (-signal.SIGTERM, []))  # an interruption, not an end
+    def said(self, agent, ask=False):
+        """What the supervisor says about an agent."""
+        ours, theirs = socket.socketpair()
+        with ours, theirs:
+            p = subprocess.Popen([sys.executable, "-B", str(HERE / "supervisor.py"), "1", str(self.dir / "mark"), *agent], stdin=theirs)
+            theirs.close()
+            if ask:
+                ours.shutdown(socket.SHUT_WR)
+            with ours.makefile() as f:
+                lines = f.read().splitlines()
+            p.wait(20)
+        return lines, (self.dir / "mark").exists()
 
-    def test_exit_code_of_the_agent(self):
-        for agent, code in (("raise SystemExit(3)", 3), ("import os; os.kill(os.getpid(), 9)", 137), ("import os; os.kill(os.getpid(), 15)", -15)):
-            p = subprocess.Popen([sys.executable, "-B", str(HERE / "supervisor.py"), "1", sys.executable, "-c", agent], stdin=subprocess.PIPE)
-            self.assertEqual(p.wait(20), code)
-            p.stdin.close()
+    def test_what_the_supervisor_says(self):
+        for code, end in (("raise SystemExit(3)", "3"), ("raise SystemExit(127)", "127"), ("import os; os.kill(os.getpid(), 9)", "-9"), ("import os; os.kill(os.getpid(), 15)", "-15")):
+            self.assertEqual(self.said([sys.executable, "-c", code]), (["started", "ended " + end], True))
+            (self.dir / "mark").unlink()
+        self.assertEqual(self.said([str(self.dir / "nothing")]), (["failed 2"], False))
+        self.assertEqual(self.said(self.argv(NOTE + "note(inc)"), ask=True), ([], False))  # already time to stop: neither started nor over
+        self.assertEqual(self.notes(), [])
+
+    def test_receiver_killed_before_the_start_spends_no_attempt(self):
+        for i in range(webhook.MAX_ATTEMPTS + 1):
+            p = self.crash(("webhook.Receiver", "run_agent", 1), "before")
+            with contextlib.suppress(OSError, http.client.HTTPException):
+                post(self.addr, hook())
+            self.assertEqual(p.wait(20), -signal.SIGKILL)
+        self.run_receiver(NOTE + Hook.COUNT)
+        self.ready()
+        until(lambda: not self.files("jobs"))
+        self.assertEqual(self.notes(), ["['attempt-1']"])
 
     def test_deep_leftovers_do_not_hold_the_work(self):
         self.leave_and_run("fd = os.open('.', os.O_RDONLY)\n"

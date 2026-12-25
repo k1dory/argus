@@ -1,9 +1,15 @@
-"""Stands between the receiver and the agent: python3 supervisor.py <lock fd> <command>...
+"""Stands between the receiver and the agent: python3 supervisor.py <lock fd> <mark> <command>...
 
-Its stdin is a pipe held by the receiver. The pipe closes when the receiver wants the agent stopped and
-when the receiver dies, even from SIGKILL; either way the process group of the agent is ended here. The
-lock of the job is held until then, and a new receiver does not touch the job before it gets the lock.
-The agent inherits the lock as well, in case the supervisor itself is killed.
+Its stdin is one end of a socket pair. The other end closes when the receiver wants the agent stopped and
+when the receiver dies, even from SIGKILL; either way the process group of the agent is ended here. On the
+same socket the supervisor says, a line each: "started"; or "failed <errno>", the agent was not started;
+then "ended <exit code>", the group is gone. No "ended" means that the agent may be alive.
+
+The mark is a file that counts this start of the agent, so it is made just before it, and removed if the
+agent was not started. A supervisor killed between the two leaves the mark: the agent might have started.
+
+The lock of the job is held until the end, and a new receiver does not touch the job before it gets the
+lock. The agent inherits the lock as well, in case the supervisor itself is killed.
 
 What this does not do: a process that leaves the group (setsid, a daemon) is not stopped, and one that
 closes the descriptor does not hold the lock. The standard library has no means against that. Claude Code
@@ -37,15 +43,28 @@ def signal_group(pid, sig):
         os.killpg(pid, sig)
 
 
-def interrupted():
-    """Somebody stops everything, as systemd does with all processes at once. For the receiver it is not the
-    end of the investigation, and only a death by a signal tells it so."""
-    signal.signal(signal.SIGTERM, signal.SIG_DFL)
-    os.kill(os.getpid(), signal.SIGTERM)
+def say(text):
+    with contextlib.suppress(OSError):  # the receiver is dead
+        os.write(0, text.encode() + b"\n")
+
+
+def start(command, lock, mark):
+    try:
+        os.close(os.open(mark, os.O_WRONLY | os.O_CREAT, 0o600))
+        home = os.open(os.path.dirname(mark), os.O_RDONLY)
+        try:
+            os.fsync(home)
+        finally:
+            os.close(home)
+        return subprocess.Popen(command, stdin=subprocess.DEVNULL, start_new_session=True, pass_fds=(lock,))
+    except OSError:
+        with contextlib.suppress(OSError):  # the receiver will use the same mark again
+            os.unlink(mark)
+        raise
 
 
 def main(argv):
-    lock, command = int(argv[1]), argv[2:]
+    lock, mark, command = int(argv[1]), argv[2], argv[3:]
     stopped = []
     signal.signal(signal.SIGTERM, lambda *_: stopped.append(True))
 
@@ -53,11 +72,13 @@ def main(argv):
         return bool(stopped or select.select([0], [], [], wait)[0])
 
     if released(0):
-        interrupted()
+        return
     try:
-        agent = subprocess.Popen(command, stdin=subprocess.DEVNULL, start_new_session=True, pass_fds=(lock,))
-    except OSError:
-        return 127
+        agent = start(command, lock, mark)
+    except OSError as err:
+        say(f"failed {err.errno or 0}")
+        return
+    say("started")
     while not ended(agent.pid) and not released(0.1):
         pass
     if not ended(agent.pid):
@@ -67,10 +88,8 @@ def main(argv):
             time.sleep(0.05)
     signal_group(agent.pid, signal.SIGKILL)  # the agent if it did not obey, and what it has left behind
     agent.wait()  # only now: no more signals to this number
-    if stopped or agent.returncode in (-signal.SIGTERM, 128 + signal.SIGTERM):
-        interrupted()
-    return agent.returncode if agent.returncode >= 0 else 128 - agent.returncode
+    say(f"ended {agent.returncode if not stopped else -signal.SIGTERM}")
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv))
+    main(sys.argv)
