@@ -90,8 +90,7 @@ set_var() {
 # Итоговая конфигурация compose со всеми переопределениями: строки «project ИМЯ»,
 # «volume ИМЯ» — тома служб, которые запустит up (с учётом профилей), «port ПРОТОКОЛ АДРЕС ПОРТ»;
 # «once ИМЯ» — том, который подключают только разовые службы (restart: "no");
-# «spec ИМЯ JSON» — как создать том (внешний создаёт не ARGUS), «opts ИМЯ СУММА» — его драйвер и
-# driver_opts суммой: в них бывают пароли.
+# «spec ИМЯ JSON» — как создать том (внешний создаёт не ARGUS).
 # Чего ещё нет в .env (до init) — заглушки.
 compose_info() {
   local v vars=()
@@ -100,7 +99,7 @@ compose_info() {
     if [ -z "${!v:-}" ] && [ -z "$(env_get "$v")" ]; then vars+=("$v=x"); fi
   done < <(grep -oE '\$\{[A-Z0-9_]+:\?' docker-compose.yml | tr -d '${:?' | sort -u)
   env ${vars[@]+"${vars[@]}"} docker compose "$@" config --format json </dev/null | python3 -I -c '
-import hashlib, json, sys
+import json, sys
 try:
     c = json.load(sys.stdin)
 except ValueError:  # причину уже напечатал compose
@@ -118,8 +117,6 @@ for key, once in users.items():
     print("volume", name)
     if not spec.get("external"):
         print("spec", name, json.dumps(dict(spec, key=key)))
-        opts = [spec.get("driver") or "local", {k: str(v) for k, v in (spec.get("driver_opts") or {}).items()}]
-        print("opts", name, hashlib.sha256(json.dumps(opts, sort_keys=True).encode()).hexdigest())
     if all(once) and name == default:
         print("once", name)
 for s in c["services"].values():
@@ -223,10 +220,10 @@ remembered() {
 }
 
 # mark_owner PROJECT STARTED LINES — записать в .argus-install каталог, номер установки (случайный) и
-# тома LINES (строки volume_ids) с их «opts»; прежние верные записи остаются. STARTED=1 — установка
+# тома LINES (строки volume_ids); прежние верные записи остаются. STARTED=1 — установка
 # уже запускалась, и без её .env эти тома не открыть.
 mark_owner() {
-  local label="$1" started="$2" dir id="" old="" kept="" tmp
+  local label="$1" started="$2" dir id="" old="" tmp
   dir="$(pwd -P)"
   if [ -r .argus-install ] && grep -qxF -- "path $dir" .argus-install; then id="$(sed -n 's/^installation //p' .argus-install)"; fi
   [ -n "$id" ] || id="$(python3 -I -c 'import secrets; print(secrets.token_hex(16))')" || return 1
@@ -234,29 +231,43 @@ mark_owner() {
   if marked . "$label" started; then started=1; fi
   # shellcheck disable=SC2086  # имена томов без пробелов
   old="$(existing_volumes $old | volume_ids | remembered . "$label")" && hide_files && tmp="$(mktemp .argus-install.XXXXXX)" || return 1
-  if [ -n "$old" ] && [ "${adopt:-0}" = 0 ]; then
-    kept="$(awk 'NR == FNR { have[$2] = 1; next } $1 == "opts" && ($2 in have)' <(printf '%s\n' "$old") .argus-install)"
-  fi
   if {
     printf 'path %s\nproject %s\ninstallation %s\n' "$dir" "$label" "$id"
     printf '%s\n' "$old" "$3" | sed '/^$/d' | sort -u
-    # «opts» тома, у которого осталась прежняя запись, — прежние, остальных — из нынешней конфигурации.
-    printf '%s\n' "$old" "$kept" "$3" "$info" | awk '$1 == "volume" && NF > 2 { have[$2] = 1 }
-      $1 == "opts" { if (!($2 in opts)) { opts[$2] = $0; order[++n] = $2 } }
-      END { for (i = 1; i <= n; i++) if (order[i] in have) print opts[order[i]] }'
     if [ "$started" = 1 ]; then echo started; fi
   } >"$tmp" && chmod 644 "$tmp" && mv -f "$tmp" .argus-install; then return 0; fi
   rm -f "$tmp"
   return 1
 }
 
-# changed_volumes — свои тома, у которых в конфигурации сменились driver или driver_opts. Compose
-# сравнивает их сам, но только у томов, которые создал он.
+# changed_volumes — готовые тома, у которых driver или driver_opts в конфигурации не те, что у Docker:
+# «ИМЯ (ключи)», без значений — в них бывают пароли. Том без метки compose создан руками
+# (init-storage.sh): если в конфигурации о нём ничего не сказано, его настройки — выбор владельца.
 changed_volumes() {
-  marked . "$project" "project $project" || return 0
-  printf '%s\n' "$accepted" "$info" | awk 'NR == FNR { known[$0] = 1; if ($1 == "opts") opts[$2] = $0; next }
-    $1 == "volume" && NF > 2 && ($0 in known) { same[$2] = 1 }
-    $1 == "opts" && ($2 in same) && ($2 in opts) && opts[$2] != $0 { printf "%s ", $2 }' .argus-install -
+  local v names=()
+  for v in ${volumes[@]+"${volumes[@]}"}; do
+    case $'\n'"$accepted" in *$'\n'"volume $v "*) names+=("$v") ;; esac
+  done
+  [ "${#names[@]}" -gt 0 ] || return 0
+  docker volume inspect --format '{{json .}}' "${names[@]}" </dev/null | python3 -I -c '
+import json, sys
+specs = {}
+for line in open(sys.argv[1]):
+    name, spec = line.split(" ", 1)
+    specs[name] = json.loads(spec)
+for have in map(json.loads, sys.stdin):
+    spec = specs.get(have["Name"])
+    if spec is None:
+        continue
+    want = {k: str(v) for k, v in (spec.get("driver_opts") or {}).items()}
+    if not want and not spec.get("driver") and "com.docker.compose.project" not in (have.get("Labels") or {}):
+        continue
+    real = have.get("Options") or {}
+    keys = sorted(k for k in set(want) | set(real) if want.get(k) != real.get(k))
+    if (spec.get("driver") or "local") != have["Driver"]:
+        keys.insert(0, "driver")
+    if keys:
+        print("%s (%s)" % (have["Name"], ", ".join(keys)))' <(sed -n 's/^spec //p' <<<"$info")
 }
 
 # create_volumes VOLUME… — создать тома, как их создал бы compose, но с меткой этой установки: по ней
@@ -418,12 +429,18 @@ start_stack() {
 # remember — записать признанные тома. Пока .env нет, установка не запускалась.
 remember() {
   local started=0 changed
-  changed="$(changed_volumes)"
+  changed="$(changed_volumes)" || docker_unclear
   [ -z "$changed" ] || [ "${adopt:-0}" = 1 ] ||
-    die "в конфигурации сменились driver или driver_opts существующих томов: $changed. Docker их не применит: данные останутся на прежнем месте. Контейнеры не тронуты.
-  Верните прежние настройки; оставить том как есть — повторите с --adopt; перенести данные — backup.sh, новый том, restore.sh" \
-      "driver or driver_opts changed for existing volumes: $changed. Docker will not apply them: the data stays where it was. No containers were touched.
-  Put the old settings back; to keep the volume as it is, try again with --adopt; to move the data, use backup.sh, a new volume and restore.sh"
+    die "настройки существующих томов отличаются от конфигурации (driver, driver_opts):
+$changed
+Docker их не применит: данные останутся на прежнем месте. Контейнеры не тронуты.
+  Верните в конфигурацию настройки тома или перенесите данные: backup.sh, новый том, restore.sh
+  Запустить как есть — --adopt; пока настройки расходятся, он нужен при каждом запуске" \
+      "existing volumes differ from the configuration (driver, driver_opts):
+$changed
+Docker will not apply the settings: the data stays where it is. No containers were touched.
+  Put the volume's settings back into the configuration, or move the data: backup.sh, a new volume, restore.sh
+  To start as is, use --adopt; it is needed at every run while the settings differ"
   if [ -f .env ]; then started=1; fi
   mark_owner "$project" "$started" "$accepted" ||
     die "не удалось записать $PWD/.argus-install. Контейнеры не тронуты" "could not write $PWD/.argus-install. No containers were touched"

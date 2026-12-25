@@ -44,12 +44,19 @@ show() { [ ! -f "$STATE/$1" ] || cat "$STATE/$1"; }
 case "$*" in
   info) exit "${DOCKER_DOWN:-0}" ;;
   "info --format"*) [ -z "${ID_EMPTY:-}" ] || exit 0; echo "$DOCKER_ID"; exit "${ID_FAIL:-0}" ;;
+  "volume inspect --format {{json .}} "*)
+    shift 4; for v; do cat "$STATE/json-$v" 2>/dev/null || echo "{\"Name\": \"$v\", \"Driver\": \"local\", \"Options\": null, \"Labels\": null}"; done ;;
   "volume inspect "*)
     if [ -e "$STATE/made" ]; then hold record; fi
     shift 4
     for v; do echo "$v $(cat "$STATE/created-$v" 2>/dev/null || echo 2026-01-01T00:00:00Z) $(cat "$STATE/label-$v" 2>/dev/null)"; done ;;
   "volume create "*)
     id="$*"; id="${id#*argus.installation=}"; for v; do :; done
+    grep -qx "$v" "$STATE/volumes_labelled" "$STATE/volumes_other" 2>/dev/null || python3 -I -c '
+import json, sys
+a = sys.argv[2:]
+pick = lambda flag: dict(a[i + 1].split("=", 1) for i, x in enumerate(a) if x == flag)
+print(json.dumps({"Name": a[-1], "Driver": "local", "Options": pick("--opt") or None, "Labels": pick("--label") or None}), file=open(sys.argv[1], "w"))' "$STATE/json-$v" "$@"
     make_volume "$v" "${id%% *}"; : >"$STATE/made"; hold create ;;
   "ps -q "*) echo running ;;   # quickstart выпуска: демо уже запущено, порты не проверять
   "version "*) echo arm64 ;;
@@ -68,7 +75,7 @@ case "$*" in
 {"name": "$name", "volumes": {"clickhouse-data": {"name": "${name}_clickhouse-data"}, "web-auth": {"name": "$(cat "$STATE/web-auth" 2>/dev/null || echo "${name}_web-auth")"},
  "shipper-state": {"name": "${name}_shipper-state"}, "idle": {"name": "idle-data"},
  "new": {"name": "${name}_new"}, "ext": {"name": "ext-data", "external": true},
- "data": {"name": "custom-data", "driver": "local", "driver_opts": {"device": "$(cat "$STATE/device" 2>/dev/null || echo "/srv/a b")"}, "labels": {"mine": "x y"}}}, "services": {
+ "data": {"name": "custom-data", "driver": "local", "driver_opts": $(cat "$STATE/opts" 2>/dev/null || echo '{"device": "/srv/a b"}'), "labels": {"mine": "x y"}}}, "services": {
  "volume-init": {"restart": "no", "volumes": [{"type": "volume", "source": "shipper-state"}, {"type": "volume", "source": "new"}]},
  "app": {"volumes": [{"type": "bind", "source": "/etc"}, {"type": "volume", "source": "clickhouse-data"}, {"type": "volume", "source": "web-auth"},
    {"type": "volume", "source": "new"}, {"type": "volume", "source": "data"}, {"type": "volume", "source": "ext"}$([ ! -e "$STATE/wazuh" ] || echo ', {"type": "volume", "source": "shipper-state"}')]},
@@ -383,20 +390,33 @@ t_moved_directory() {
   echo 2026-05-05T00:00:00Z >"$STATE/created-argus_web-auth"
   refused || fail "подменённый том принят по метке"; said 'volumes: argus_web-auth'
 }
-# driver_opts сменились: Docker их к готовому тому не применит, а compose промолчит.
-t_driver_opts_changed() {
-  fresh; run || fail "установка не прошла"
-  if grep -q '/srv' "$work/argus/.argus-install"; then fail "driver_opts записаны открыто"; fi
-  echo /srv/new >"$STATE/device"
-  refused || fail "смена driver_opts не замечена"; said 'existing volumes: custom-data'; not_logged 'compose up' "контейнеры запущены"
-  refused || fail "второй запуск принял смену driver_opts"
-  rm "$STATE/device"; run || fail "прежние настройки не приняты"
-  echo /srv/new >"$STATE/device"; run --adopt || fail "--adopt не сработал"
-  run || fail "настройки после --adopt не записаны"
-  # Том пересоздан с новыми настройками, контейнер отсюда его подключил.
-  echo /srv/third >"$STATE/device"; echo 2026-06-06T00:00:00Z >"$STATE/created-custom-data"
+# driver_opts в конфигурации не те, что у тома: Docker их не применит, а compose промолчит.
+t_driver_opts() {
+  fresh; run || fail "установка не прошла"; run || fail "те же настройки приняты за другие"
+  echo '{"device": "/srv/new", "o": "password=hunter2"}' >"$STATE/opts"
+  refused || fail "смена driver_opts не замечена"; said 'custom-data (device, o)'; not_logged 'compose up' "контейнеры запущены"
+  if grep -q 'hunter2\|/srv' <<<"$out$(cat "$work/argus/.argus-install")"; then fail "значения driver_opts видны"; fi
+  run --adopt || fail "--adopt не сработал"
+  refused || fail "--adopt запомнен навсегда"; said 'at every run'
+  # Override убрали, а у тома настройки есть.
+  echo '{}' >"$STATE/opts"; refused || fail "исчезнувшие driver_opts не замечены"; said 'custom-data (device)'
+  rm "$STATE/opts"; run || fail "прежние настройки не приняты"
+}
+# Установка до .argus-install: каталог сменили в конфигурации, а том остался на старом.
+t_driver_opts_legacy() {
+  fresh; cp -R "$SRC" "$work/argus"; cp "$SRC/.env.example" "$work/argus/.env"; echo custom-data >"$STATE/volumes_other"
+  echo '{"Name": "custom-data", "Driver": "local", "Options": {"device": "/srv/old", "o": "bind"}, "Labels": null}' >"$STATE/json-custom-data"
   printf '%s\n' "dir False $work/argus" 'volume custom-data' >"$STATE/containers"
-  run || fail "пересозданный том отклонён"; run || fail "запись о пересозданном томе не обновлена"
+  refused || fail "старый том принят с чужими настройками"; said 'custom-data (device, o)'
+  echo '{"device": "/srv/old", "o": "bind"}' >"$STATE/opts"; run || fail "совпадающие настройки отклонены"
+}
+t_driver_opts_after_interrupt() {
+  local point
+  for point in record up; do
+    fresh; start_and_kill "$point"; echo '{"device": "/srv/new"}' >"$STATE/opts"
+    refused || fail "$point: настройки сменились после прерванного запуска"; said 'custom-data (device)'
+    rm "$STATE/opts"; run || fail "$point: повтор с прежними настройками отклонён"
+  done
 }
 # Том появился между проверкой и созданием: docker volume create отвечает успехом, но метка не наша.
 t_volume_appears_during_create() {

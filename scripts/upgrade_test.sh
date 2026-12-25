@@ -21,10 +21,18 @@ case "$*" in
   "ps -aq "*) if [ -s "$STATE/containers" ]; then echo id1; fi ;;
   "container inspect "*) cat "$STATE/containers" ;;
   "volume ls "*) cat "$STATE/volumes" 2>/dev/null || true ;;
+  "volume inspect --format {{json .}} "*)
+    shift 4; for v; do cat "$STATE/json-$v" 2>/dev/null || echo "{\"Name\": \"$v\", \"Driver\": \"local\", \"Options\": null, \"Labels\": null}"; done ;;
   "volume inspect argus_"*) grep -qx "$3" "$STATE/volumes" 2>/dev/null ;;
   "volume create "*)
     id="$*"; id="${id#*argus.installation=}"; for v; do :; done
-    if ! grep -qx "$v" "$STATE/volumes" 2>/dev/null; then echo "$v" >>"$STATE/volumes"; echo "${id%% *}" >"$STATE/label-$v"; fi ;;
+    if ! grep -qx "$v" "$STATE/volumes" 2>/dev/null; then echo "$v" >>"$STATE/volumes"; echo "${id%% *}" >"$STATE/label-$v"
+      python3 -I -c '
+import json, sys
+a = sys.argv[2:]
+pick = lambda flag: dict(a[i + 1].split("=", 1) for i, x in enumerate(a) if x == flag)
+print(json.dumps({"Name": a[-1], "Driver": "local", "Options": pick("--opt") or None, "Labels": pick("--label") or None}), file=open(sys.argv[1], "w"))' "$STATE/json-$v" "$@"
+    fi ;;
   "volume inspect "*)
     shift 4
     for v; do echo "$v $(cat "$STATE/created" 2>/dev/null || echo 2026-01-01T00:00:00Z) $(cat "$STATE/label-$v" 2>/dev/null)"; done ;;
@@ -279,6 +287,7 @@ t_init_and_quickstart_guarded() {
   refused init || fail "init поверх чужого тома"; said argus_clickhouse-data; [ ! -e "$work/.env" ] || fail "создан .env"
   rm "$STATE/volumes"; "$work/scripts/init-storage.sh" "$STATE/data" >/dev/null || fail "init-storage.sh не прошёл"
   grep -qx argus_clickhouse-data "$STATE/volumes" || fail "том не создан"
+  grep -q '"device"' "$STATE/json-argus_clickhouse-data" || fail "у тома init-storage.sh нет настроек"
   argus init || fail "init после init-storage.sh отклонён"; logged 'compose up' "init ничего не запустил"
   # После запуска .env обязателен.
   rm "$work/.env"; refused init || fail "утерянный .env не замечен"; said 'has no .env'
