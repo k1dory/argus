@@ -75,7 +75,9 @@ if [ ! -d "$BACKUP_DIR" ]; then
   mkdir -p "$BACKUP_DIR" && chmod 700 "$BACKUP_DIR"
 fi
 # Один запуск за раз: параллельный увидел бы чужой незавершённый набор как мусор.
+LOCKED=0
 if command -v flock >/dev/null 2>&1; then
+  LOCKED=1
   exec 9<"$BACKUP_DIR"
   flock -n 9 || { echo "backup: уже идёт другой запуск ($BACKUP_DIR)" >&2; exit 1; }
 fi
@@ -103,6 +105,7 @@ done
 # Уборка при любом выходе до признака полноты: только то, что создал этот запуск.
 CH_ARCHIVE="/var/lib/clickhouse/backups/$NAME.zip"
 CREATED=()
+STAGE=""   # закрытый каталог внутри BACKUP_DIR: архив базы лежит в нём, пока права не сужены
 STAGED=0
 DONE=0
 rm_staging() {
@@ -116,6 +119,7 @@ on_exit() {
   local rc=$? f
   set +e
   [ "$STAGED" = 1 ] && rm_staging
+  if [ -n "$STAGE" ]; then rm -rf -- "$STAGE" || say_err "не удалось удалить $STAGE"; fi
   if [ "$DONE" != 1 ]; then
     for f in ${CREATED[@]+"${CREATED[@]}"}; do
       rm -f -- "$f" || say_err "не удалось удалить $f"
@@ -126,6 +130,15 @@ on_exit() {
   exit "$rc"
 }
 trap on_exit EXIT
+
+# Каталоги запусков, оборванных kill -9: .staging-argus-<UTC>.<pid>. Блокировка наша —
+# другого запуска нет; без flock не трогаем каталог, чей процесс ещё жив.
+for f in "$BACKUP_DIR"/.staging-argus-*; do
+  [[ ${f##*/} =~ ^\.staging-argus-[0-9]{8}T[0-9]{6}Z\.([0-9]+)$ ]] || continue
+  [ -d "$f" ] && [ ! -L "$f" ] || continue
+  if [ "$LOCKED" = 0 ] && ps -p "${BASH_REMATCH[1]}" >/dev/null 2>&1; then continue; fi
+  rm -rf -- "$f" || say_err "не удалось удалить $f"
+done
 
 # ── Место ────────────────────────────────────────────────────────────────────
 avail_dir() { # свободно в каталоге, байт; KiB из df без арифметики awk (mawk печатает 1e+11)
@@ -292,9 +305,15 @@ SIZE="$(num_or_fail "размер архива" "$SIZE")"
 ensure_space "$SIZE" avail_dir "$BACKUP_DIR" "$BACKUP_DIR" 1
 FINAL+=("$BACKUP_DIR/$NAME.zip")
 CREATED+=("$BACKUP_DIR/$NAME.zip.part" "$BACKUP_DIR/$NAME.zip")
-docker compose cp "clickhouse:$CH_ARCHIVE" "$BACKUP_DIR/$NAME.zip.part"
 # compose cp переносит права из контейнера (640) мимо umask, а в архиве весь журнал.
-chmod 600 "$BACKUP_DIR/$NAME.zip.part"
+# Копируем в каталог 700 на том же диске и выносим уже с правами 600.
+mkdir -m 700 -- "$BACKUP_DIR/.staging-$NAME.$$"
+STAGE="$BACKUP_DIR/.staging-$NAME.$$"
+docker compose cp "clickhouse:$CH_ARCHIVE" "$STAGE/$NAME.zip"
+chmod 600 "$STAGE/$NAME.zip"
+mv -f -- "$STAGE/$NAME.zip" "$BACKUP_DIR/$NAME.zip.part"
+rmdir -- "$STAGE"
+STAGE=""
 q "SYSTEM UNFREEZE" >/dev/null 2>&1 || true
 rm_staging
 STAGED=0
