@@ -338,7 +338,9 @@ func (p *profile) verdictBody(in verdictIn, mode string, names bool) ([]byte, er
 	return bytes.TrimSpace(b.Bytes()), err
 }
 
-const noInstruction = "У этого правила нет инструкции. Действуй по общему порядку: проверь, что было с тем же субъектом и узлом " +
+const noInstruction = "У этого правила нет инструкции. " + generalOrder
+
+const generalOrder = "Действуй по общему порядку: проверь, что было с тем же субъектом и узлом " +
 	"за час до события и час после, случалось ли такое раньше, и есть ли этому рабочее объяснение в журнале."
 
 const answerRules = "Как отвечать:\n" +
@@ -365,6 +367,7 @@ func addTriageTools(server *mcp.Server, c *client, ps *profiles, o triageOptions
 					Text    string `json:"text"`
 					Version string `json:"version"`
 				} `json:"instruction"`
+				Problem string `json:"instruction_problem"` // необязательно: почему инструкция из файла не применена
 			}
 			if json.Unmarshal(body, &r) != nil {
 				return p.toolError(errUnexpectedAnswer)
@@ -373,6 +376,8 @@ func addTriageTools(server *mcp.Server, c *client, ps *profiles, o triageOptions
 			if r.Instruction != nil {
 				// Инструкцию пишет владелец, но секреты и ПДн из неё в модель тоже не уходят.
 				text, version = p.red.Text(r.Instruction.Text), r.Instruction.Version
+			} else if r.Problem != "" {
+				text = "Инструкция у этого правила есть, но не применена: " + p.red.Text(r.Problem) + ". Напиши об этом в выводе (missing), чтобы её исправили. " + generalOrder
 			}
 			out := fmt.Sprintf("Инцидент %s, правило %s, instruction_version: %q\n\n%s\n\n%s", id, r.RuleID, version, text, answerRules)
 			if o.agentToken != "" {
@@ -432,7 +437,7 @@ func addTriageTools(server *mcp.Server, c *client, ps *profiles, o triageOptions
 			}
 			// reports не отдаются: по изменению сводки агент узнавал бы ответы людей.
 			return p.renderShaped(body, redact.Shape{
-				"rule_id": redact.Leaf, "agent": redact.Leaf, "instruction_version": redact.Leaf,
+				"rule_id": redact.Leaf, "agent": redact.Leaf, "instruction_version": redact.Leaf, "instruction_problem": redact.Leaf,
 				"queue": redact.Shape{"total": redact.Leaf, "done": redact.Leaf, "incidents": redact.Leaf},
 			}, false, true)
 		})
