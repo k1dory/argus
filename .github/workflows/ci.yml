@@ -261,6 +261,9 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: ./scripts/e2e.sh
+      # Заглушки docker в job scripts не знают прав на файлы: круг проверяет настоящий ClickHouse.
+      - name: резервная копия и восстановление на пустых томах
+        run: ./scripts/backup_restore_test.sh
 
   # Один статус для PR. Проверка самих контейнеров выполняется в e2e
   # после API-смоука, до остановки тестового стека.

@@ -21,8 +21,15 @@ case "$*" in
  "compose config"*) echo '{"name":"example"}' ;;
  "compose ps"*) echo "${SERVICES:-clickhouse}" ;;
  *"system.tables"*) echo "${TABLES:-0}" ;;
- *"RESTORE DATABASE"*) echo "restore $*" >>"$TRACE"; exit "${DB_EXIT:-0}" ;;
- "compose cp"*) echo copy >>"$TRACE" ;;
+ *"RESTORE DATABASE"*)
+   echo "restore $*" >>"$TRACE"
+   [ "$(cat "$TRACE.owner")" = clickhouse ] || { echo "CANNOT_OPEN_FILE: Permission denied" >&2; exit 243; }
+   exit "${DB_EXIT:-0}" ;;
+ "compose cp"*) echo copy >>"$TRACE"; echo host >"$TRACE.owner" ;; # права и владелец — как на хосте
+ "compose exec"*"-u 0 clickhouse"*"chown clickhouse:clickhouse"*"/backups/restore-"*)
+   [ -z "${CHOWN_EXIT:-}" ] || exit "$CHOWN_EXIT"
+   echo clickhouse >"$TRACE.owner" ;;
+ "compose exec"*"rm -f /var/lib/clickhouse/backups/restore-"*) echo unstage >>"$TRACE" ;;
  "compose exec"*) : ;;
  "volume create"*) echo temp ;;
  "volume rm"*) echo cleanup >>"$TRACE" ;;
@@ -153,5 +160,24 @@ func TestRestoreReadOnlyBackup(t *testing.T) {
 	trace, out, err := restoreFixture(t, "readonly")
 	if err != nil || !strings.Contains(trace, "install") {
 		t.Fatalf("read-only backup failed: %v %s", err, out)
+	}
+}
+
+// Архив на хосте закрыт (0600), сервер в контейнере работает не под root: без
+// смены владельца копии RESTORE падал с Permission denied. Копию убираем всегда.
+func TestRestoreStagedCopy(t *testing.T) {
+	for _, option := range []string{"", "DB_EXIT=1", "CHOWN_EXIT=1"} {
+		t.Run(option, func(t *testing.T) {
+			trace, out, err := restoreFixture(t, option)
+			if (err == nil) != (option == "") {
+				t.Fatalf("unexpected result: %v\n%s\n%s", err, trace, out)
+			}
+			if _, after, ok := strings.Cut(trace, "copy"); !ok || !strings.Contains(after, "unstage") {
+				t.Fatalf("copy left in container:\n%s", trace)
+			}
+			if option == "CHOWN_EXIT=1" && strings.Contains(trace, "restore ") {
+				t.Fatalf("RESTORE from unreadable copy:\n%s", trace)
+			}
+		})
 	}
 }
