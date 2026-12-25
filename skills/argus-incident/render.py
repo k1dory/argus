@@ -16,6 +16,7 @@ current указывает на самый новый. Прежние отчёт
 поэтому любая строка экранируется здесь, а не там, где отчёт составляли.
 """
 import argparse
+import contextlib
 import fcntl
 import html
 import json
@@ -549,10 +550,15 @@ def fsync_dir(path):
 
 
 def make_dirs(path):
-    new = [p for p in path.parents if not there(p)]
-    path.mkdir(mode=0o700, parents=True, exist_ok=True)
-    for p in (path, *new):
-        fsync_dir(p.parent)
+    if not there(path.parent):
+        make_dirs(path.parent)
+    path.mkdir(mode=0o700, exist_ok=True)
+    try:
+        fsync_dir(path.parent)
+    except OSError:
+        with contextlib.suppress(OSError):
+            path.rmdir()  # или следующая попытка сочтёт его уже записанным; непустой останется
+        raise
 
 
 def run_name(ns):

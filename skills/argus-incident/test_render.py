@@ -249,6 +249,27 @@ class Files(unittest.TestCase):
                 render.publish(self.dir, run, lambda: {"a": b"1", "b": b"2"})
                 self.assertEqual((os.readlink(self.dir / "current"), self.names()), (run, ["a", "b"]))
 
+    def test_new_directory_is_synced_even_after_an_error(self):
+        """The parent of every new directory is synced in the end, though the first sync of each has failed."""
+        real, failed, synced = os.fsync, set(), set()
+
+        def fsync(fd):
+            n = os.fstat(fd).st_ino
+            if n not in failed:
+                failed.add(n)
+                raise OSError(5, "I/O error")
+            real(fd)
+            synced.add(n)
+        path = self.dir / "a/b/c"
+        with mock.patch.object(os, "fsync", fsync):
+            for _ in range(20):
+                try:
+                    render.make_dirs(path)
+                    break
+                except OSError:
+                    pass
+        self.assertLessEqual({x.stat().st_ino for x in list(path.parents)[:3]}, synced)
+
     def test_everything_is_synced_before_it_is_shown(self):
         order, real = [], os.fsync
 
@@ -261,7 +282,7 @@ class Files(unittest.TestCase):
         run = out / render.run_name(1)
         ids = {p.stat().st_ino: n for p, n in ((run / "a", "file"), (run, "run"), (out, "out"), (out.parent, "parent"), (self.dir, "top"))}
         order = [ids.get(x, x) for x in order]
-        self.assertEqual((sorted(order[:2]), order[2:]), (["parent", "top"], ["file", "run", "rename", "out", "replace", "out"]))
+        self.assertEqual((order[:2], order[2:]), (["top", "parent"], ["file", "run", "rename", "out", "replace", "out"]))
 
     def test_no_certain_answer_means_waiting(self):
         def closed():

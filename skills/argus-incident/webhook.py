@@ -182,9 +182,12 @@ class Spool:
     The file name carries the order, the hash of the delivery id and the incident, so both directories
     together are the memory of what has been accepted. Not thread safe: Receiver holds the lock.
 
-    In the file: attempts, how many times the agent was started, and outcome, why there is no report.
-    run/<job>/ belongs to one job: lock, held as long as its agent may be alive; work-*, where the agent
-    starts; report.json, taken from there. A job with an outcome or a report.json needs no agent any more."""
+    In the file: outcome, why there is no report. run/<job>/ belongs to one job: lock, held as long as its
+    agent may be alive; attempt-*, one for every start of the agent; work-*, where the agent starts;
+    report.json, taken from there. A job with an outcome or a report.json needs no agent any more.
+
+    A rename may succeed and the sync of its directory fail. So whatever a step makes visible must be a state
+    from which the next try goes on, and every step first syncs what the one before it has renamed."""
 
     def __init__(self, root):
         self.root = Path(root)
@@ -223,7 +226,7 @@ class Spool:
         """None if the file has been read and makes no sense. A disk error is raised."""
         try:
             job = json.loads(read_regular(self.jobs_dir / name, 4096) or b"")
-            if type(job["attempts"]) is int and job["attempts"] >= 0 and isinstance(job["outcome"], (str, type(None))):
+            if isinstance(job["outcome"], (str, type(None))):
                 return job
         except (ValueError, KeyError, TypeError, RecursionError):
             pass
@@ -233,11 +236,11 @@ class Spool:
         os.replace(path, Path(tempfile.mkdtemp(dir=self.bad_dir)) / path.name)
         log(f"set aside in {self.bad_dir}: {'a damaged job file' if path.parent == self.jobs_dir else 'files of an agent that cannot be removed'}")
 
-    def save(self, name, attempts=0, outcome=None):
+    def save(self, name, outcome=None):
         fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=self.jobs_dir)  # mode 0600
         try:
             with open(fd, "wb") as f:
-                f.write(json.dumps({"attempts": attempts, "outcome": outcome}).encode())
+                f.write(json.dumps({"outcome": outcome}).encode())
                 f.flush()
                 os.fsync(f.fileno())
             os.replace(tmp, self.jobs_dir / name)
@@ -310,6 +313,8 @@ class Spool:
 
     def sweep(self):
         """What finished jobs have left when the receiver was killed."""
+        for d in (self.done_dir, self.jobs_dir):
+            render.fsync_dir(d)  # it may have been killed because this had failed
         for d in self.run_dir.iterdir():
             if d.name not in self.jobs and JOB_NAME.fullmatch(d.name):
                 lock = self.own(d.name)
@@ -355,6 +360,7 @@ class Receiver(ThreadingHTTPServer):
         self.slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
         self.stopping, self.changed = False, threading.Condition()
         self.retry = {}  # job -> (when, pause) after an error
+        self.reserved = {}  # job -> the mark of an attempt whose agent has not been started yet
         self.ended = {}  # job -> the directory of its agent, which has ended and must not run again
         self.waiting = set()  # jobs whose old agent has been reported
         self.worker = threading.Thread(target=self.work, daemon=True)
@@ -454,12 +460,16 @@ class Receiver(ThreadingHTTPServer):
             return False
         home = self.spool.run_dir / name
         try:
-            job = self.spool.read(name)
-            if job is None:
+            moved = render.there(self.spool.done_dir / name)  # an earlier finish() got that far
+            job = None if moved else self.spool.read(name)
+            if moved:
+                with self.changed:
+                    self.spool.finish(name)
+            elif job is None:
                 with self.changed:
                     self.spool.drop(name)
             else:
-                if job["outcome"] is None and not render.there(home / "report.json") and not self.investigate(name, incident, job, home, lock):
+                if job["outcome"] is None and not render.there(home / "report.json") and not self.investigate(name, incident, home, lock):
                     return False
                 self.publish(name, incident, home)
                 with self.changed:
@@ -469,27 +479,32 @@ class Receiver(ThreadingHTTPServer):
         finally:
             os.close(lock)
 
-    def investigate(self, name, incident, job, home, lock):
+    def investigate(self, name, incident, home, lock):
         """Ends with report.json in home or with an outcome in the job. False if the agent was interrupted."""
         if name not in self.ended:
             for old in home.glob("work-*"):  # of an interrupted run; the lock says that its agent is gone
                 self.spool.free(old)
-            if job["attempts"] >= MAX_ATTEMPTS:
-                log(f"{incident}: given up after {job['attempts']} interrupted runs")
-                self.spool.save(name, job["attempts"], "The investigation was interrupted too many times.")
+            marks = [x for x in os.listdir(home) if x.startswith("attempt-")]
+            if name not in self.reserved and len(marks) >= MAX_ATTEMPTS:
+                log(f"{incident}: given up after {len(marks)} interrupted runs")
+                self.spool.save(name, "The investigation was interrupted too many times.")
                 return True
             # A new directory each time: nothing to read there and no report of an earlier run.
             cwd = Path(tempfile.mkdtemp(prefix="work-", dir=home))
-            # Counted before the run: a job that takes the receiver down must not do it forever.
-            job["attempts"] += 1
-            self.spool.save(name, job["attempts"])
+            # Counted before the run: a job that takes the receiver down must not do it forever. An attempt
+            # that did not come to a start is taken back, or, if even that fails, used by the next try.
+            mark = self.reserved.setdefault(name, home / f"attempt-{len(marks) + 1}")
             try:
-                if not self.run_agent(incident, cwd, lock):
-                    log(f"{incident}: interrupted, will start again")
-                    return False
-            except OSError:  # the supervisor was not started, so the agent was not either
-                self.spool.save(name, job["attempts"] - 1)
+                mark.touch(mode=0o600)
+                render.fsync_dir(home)
+                agent = self.start_agent(incident, cwd, lock)
+            except OSError:
+                mark.unlink(missing_ok=True)
                 raise
+            del self.reserved[name]
+            if not self.watch(incident, agent):
+                log(f"{incident}: interrupted, will start again")
+                return False
             self.ended[name] = cwd
         cwd = self.ended[name]
         try:
@@ -502,12 +517,14 @@ class Receiver(ThreadingHTTPServer):
         if not taken:
             log(f"{incident}: the agent left no report.json in its current directory; the launch command: {MANUAL}")
             self.spool.free(cwd)
-            self.spool.save(name, job["attempts"], "The agent did not write report.json, a regular file of up to 4 MB, in its current directory.\n"
-                                                   f"If the launch command is from an older version, replace it: {MANUAL}")
+            self.spool.save(name, "The agent did not write report.json, a regular file of up to 4 MB, in its current directory.\n"
+                                  f"If the launch command is from an older version, replace it: {MANUAL}")
         return True
 
     def publish(self, name, incident, home):
         """What a person will see. In this process: it ends with the receiver and cannot publish later."""
+        for d in (home, self.spool.jobs_dir):  # report.json or the outcome: that sync may have failed
+            render.fsync_dir(d)
         for work in home.glob("work-*"):
             self.spool.free(work)  # before anything here needs space
         out, run = self.reports / incident, render.run_name(int(name[:20]))
@@ -524,8 +541,7 @@ class Receiver(ThreadingHTTPServer):
             return files
         render.publish(out, run, make)
 
-    def run_agent(self, incident, cwd, lock):
-        """True when the agent has ended by itself or was too slow, False when it was interrupted."""
+    def start_agent(self, incident, cwd, lock):
         # The agent does not need the webhook secret.
         env = {k: v for k, v in os.environ.items() if k not in ("ARGUS_WEBHOOK_SECRET", "OLDPWD")}
         env["PWD"] = str(cwd)
@@ -533,8 +549,11 @@ class Receiver(ThreadingHTTPServer):
         output = None if self.show_output else subprocess.DEVNULL
         argv = [sys.executable, "-B", supervisor.__file__, str(lock), *(a.replace("{id}", incident) for a in self.command)]
         # Start only what has not been asked to stop yet. Never inherited: see supervisor.py for the pipe.
-        agent = subprocess.Popen(argv, env=env, cwd=cwd, stdin=subprocess.PIPE, stdout=output, stderr=output,
-                                 start_new_session=True, pass_fds=(lock,))
+        return subprocess.Popen(argv, env=env, cwd=cwd, stdin=subprocess.PIPE, stdout=output, stderr=output,
+                                start_new_session=True, pass_fds=(lock,))
+
+    def watch(self, incident, agent):
+        """True when the agent has ended by itself or was too slow, False when it was interrupted."""
         log(f"{incident}: agent started")
         deadline, late, asked = time.monotonic() + self.timeout, False, None
         with agent.stdin as pipe:
