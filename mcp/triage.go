@@ -242,7 +242,7 @@ func addTriageTools(server *mcp.Server, c *client, ps *profiles, o triageOptions
 	if !o.trial {
 		return
 	}
-	mcp.AddTool(server, &mcp.Tool{Name: "trial_queue", Description: "Прогон инструкции на прошлых инцидентах: номера закрытых человеком инцидентов правила, которые этот агент ещё не разобрал. " +
+	mcp.AddTool(server, &mcp.Tool{Name: "trial_queue", Description: "Прогон инструкции на прошлых инцидентах: номера закрытых человеком инцидентов правила, которые ещё не разобраны по текущей версии инструкции. Очередь общая для всех агентов. " +
 		"Разбирай каждый как новый: get_instruction, get_incident, поиск, submit_verdict. Ответ человека скрыт, искать его не нужно."},
 		func(ctx context.Context, req *mcp.CallToolRequest, in trialQueueIn) (*mcp.CallToolResult, any, error) {
 			p := ps.of(req)

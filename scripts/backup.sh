@@ -293,6 +293,8 @@ ensure_space "$SIZE" avail_dir "$BACKUP_DIR" "$BACKUP_DIR" 1
 FINAL+=("$BACKUP_DIR/$NAME.zip")
 CREATED+=("$BACKUP_DIR/$NAME.zip.part" "$BACKUP_DIR/$NAME.zip")
 docker compose cp "clickhouse:$CH_ARCHIVE" "$BACKUP_DIR/$NAME.zip.part"
+# compose cp переносит права из контейнера (640) мимо umask, а в архиве весь журнал.
+chmod 600 "$BACKUP_DIR/$NAME.zip.part"
 q "SYSTEM UNFREEZE" >/dev/null 2>&1 || true
 rm_staging
 STAGED=0

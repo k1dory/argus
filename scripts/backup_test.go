@@ -38,7 +38,7 @@ case "$1 $2" in
   if [ -n "${FAKE_CP_FAIL:-}" ] || [ "$(size "$src")" -gt "$free" ]; then
     head -c 1000 "$src" >"$4"; echo "no space left on device" >&2; exit 1
   fi
-  cp "$src" "$4"; exit 0 ;;
+  cp "$src" "$4"; chmod 640 "$4"; exit 0 ;; # права из контейнера, umask не действует
 "run --rm")
   case "$*" in
   *" du -sk "*) echo "$(( ${FAKE_VOL_BYTES:-0} / 1024 ))	/v"; [ -n "${FAKE_DU_FAIL:-}" ] && exit 1 ;;
@@ -544,6 +544,28 @@ func TestBackupVolumeEstimateFailureStopsEarly(t *testing.T) {
 	for _, s := range []string{"20261109T030001Z", "20261110T030001Z"} {
 		if !e.exists("argus-" + s + ".zip") {
 			t.Fatalf("набор %s удалён при ошибке оценки\n%s", s, out)
+		}
+	}
+}
+
+// В архиве весь журнал событий: права контейнера (640) на хост не переносим.
+func TestBackupArchivePrivate(t *testing.T) {
+	e := newBackupEnv(t, "")
+	out, err := e.run(t, 200*mb, 2*mb, 2*mb)
+	if err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	files, err := filepath.Glob(filepath.Join(e.dir, "argus-*"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("нет набора: %v\n%s", err, out)
+	}
+	for _, f := range files {
+		st, err := os.Stat(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Mode().Perm() != 0o600 {
+			t.Errorf("%s: права %o, нужны 600", filepath.Base(f), st.Mode().Perm())
 		}
 	}
 }
