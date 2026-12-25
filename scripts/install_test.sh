@@ -68,7 +68,7 @@ case "$*" in
 {"name": "$name", "volumes": {"clickhouse-data": {"name": "${name}_clickhouse-data"}, "web-auth": {"name": "$(cat "$STATE/web-auth" 2>/dev/null || echo "${name}_web-auth")"},
  "shipper-state": {"name": "${name}_shipper-state"}, "idle": {"name": "idle-data"},
  "new": {"name": "${name}_new"}, "ext": {"name": "ext-data", "external": true},
- "data": {"name": "custom-data", "driver": "local", "driver_opts": {"device": "/srv/a b"}, "labels": {"mine": "x y"}}}, "services": {
+ "data": {"name": "custom-data", "driver": "local", "driver_opts": {"device": "$(cat "$STATE/device" 2>/dev/null || echo "/srv/a b")"}, "labels": {"mine": "x y"}}}, "services": {
  "volume-init": {"restart": "no", "volumes": [{"type": "volume", "source": "shipper-state"}, {"type": "volume", "source": "new"}]},
  "app": {"volumes": [{"type": "bind", "source": "/etc"}, {"type": "volume", "source": "clickhouse-data"}, {"type": "volume", "source": "web-auth"},
    {"type": "volume", "source": "new"}, {"type": "volume", "source": "data"}, {"type": "volume", "source": "ext"}$([ ! -e "$STATE/wazuh" ] || echo ', {"type": "volume", "source": "shipper-state"}')]},
@@ -119,6 +119,7 @@ printf '#!/bin/sh\nexit 0\n' >"$tmp/bin/sleep"
 cat >"$tmp/bin/awk" <<'STUB'
 #!/bin/sh
 for f in .env.tmp*; do [ ! -e "$f" ] || ls -l "$f" | cut -c1-10 >>"$STATE/modes"; done
+[ ! -e "$STATE/watch-git" ] || [ ! -e .git ] || { "$REAL_GIT" status --porcelain; "$REAL_GIT" add -A -n; ls -d .env.tmp* >>"$STATE/seen" 2>/dev/null; } >>"$STATE/leaks"
 exec "$REAL_AWK" "$@"
 STUB
 printf '#!/bin/sh\necho "cosign $*" >>"$LOG"\n' >"$tmp/bin/cosign"
@@ -355,6 +356,47 @@ t_interrupted_then_other_installation() {
       work="$top/b"; run || fail "$point: B не узнала свои тома"
     done
   done
+}
+# Каталог скопировали вместе с .argus-install: номер установки у копии тот же, а данные — другие.
+t_copied_directory() {
+  fresh; local top="$work"; mkdir "$top/a" "$top/b"
+  work="$top/a"; run || fail "установка не прошла"
+  cp -Rp "$top/a/argus" "$top/b/argus"
+  work="$top/b"; refused || fail "копия приняла тома оригинала"; said "copied from $top/a/argus"
+  rm "$STATE"/label-* "$STATE/volumes_labelled"; echo 2026-02-01T00:00:00Z >"$STATE/now"
+  run || fail "копия без прежних томов не поставлена"
+  work="$top/a"; refused || fail "оригинал принял тома копии"; said argus_clickhouse-data
+  not_logged 'compose up' "контейнеры запущены"
+  work="$top/b"; run || fail "копия не узнала свои тома"
+}
+t_moved_directory() {
+  fresh; local top="$work" id; mkdir "$top/a" "$top/b"
+  work="$top/a"; run || fail "установка не прошла"
+  id="$(grep '^installation' "$top/a/argus/.argus-install")"
+  mv "$top/a/argus" "$top/b/argus"; work="$top/b"
+  refused || fail "отметка действует в другом каталоге"; said "moved or copied from $top/a/argus"; said '--adopt'
+  run --adopt || fail "--adopt не сработал"
+  if grep -qxF -- "$id" "$top/b/argus/.argus-install"; then fail "номер установки прежний"; fi
+  run || fail "перенесённая установка не узнана"
+  # Наша метка не заменяет запись: время создания записанного тома другое.
+  sed "s/^installation //;q" <(grep '^installation' "$top/b/argus/.argus-install") >"$STATE/label-argus_web-auth"
+  echo 2026-05-05T00:00:00Z >"$STATE/created-argus_web-auth"
+  refused || fail "подменённый том принят по метке"; said 'volumes: argus_web-auth'
+}
+# driver_opts сменились: Docker их к готовому тому не применит, а compose промолчит.
+t_driver_opts_changed() {
+  fresh; run || fail "установка не прошла"
+  if grep -q '/srv' "$work/argus/.argus-install"; then fail "driver_opts записаны открыто"; fi
+  echo /srv/new >"$STATE/device"
+  refused || fail "смена driver_opts не замечена"; said 'existing volumes: custom-data'; not_logged 'compose up' "контейнеры запущены"
+  refused || fail "второй запуск принял смену driver_opts"
+  rm "$STATE/device"; run || fail "прежние настройки не приняты"
+  echo /srv/new >"$STATE/device"; run --adopt || fail "--adopt не сработал"
+  run || fail "настройки после --adopt не записаны"
+  # Том пересоздан с новыми настройками, контейнер отсюда его подключил.
+  echo /srv/third >"$STATE/device"; echo 2026-06-06T00:00:00Z >"$STATE/created-custom-data"
+  printf '%s\n' "dir False $work/argus" 'volume custom-data' >"$STATE/containers"
+  run || fail "пересозданный том отклонён"; run || fail "запись о пересозданном томе не обновлена"
 }
 # Том появился между проверкой и созданием: docker volume create отвечает успехом, но метка не наша.
 t_volume_appears_during_create() {
@@ -647,6 +689,26 @@ t_legacy_wazuh_kept() {
   grep -v '^BACKUP_KEY=' "$work/argus/.env" >"$STATE/after"
   cmp -s "$STATE/before" "$STATE/after" || fail "init $LEGACY изменил настройки: $(diff "$STATE/before" "$STATE/after")"
   [ -z "$(find "$work/argus" -name '.env.tmp*')" ] || fail "осталась временная копия"
+}
+# .gitignore прежнего выпуска не знает наших файлов, а git add -A унёс бы секреты.
+t_legacy_git_clean() {
+  legacy || { no_legacy; return 0; }
+  cp -R "$SRC" "$STATE/repo"; SRC="$STATE/repo"; local repo exclude
+  (cd "$SRC" && "$REAL_GIT" init -q && "$REAL_GIT" add -A -f && "$REAL_GIT" -c user.name=t -c user.email=t@example.org commit -qm 1 &&
+    "$REAL_GIT" -c user.name=t -c user.email=t@example.org tag "$LEGACY" && "$REAL_GIT" checkout -q --detach)
+  printf '# моё\n/private' >"$SRC/.git/info/exclude"   # без перевода строки в конце
+  : >"$STATE/watch-git"
+  run --version "$LEGACY" || fail "$LEGACY не поставлен"
+  repo="$work/argus"; exclude="$repo/.git/info/exclude"
+  [ -s "$STATE/seen" ] || fail "перезапись .env не проверена"
+  [ ! -s "$STATE/leaks" ] || fail "git видит наши файлы: $(sort -u "$STATE/leaks")"
+  [ -z "$("$REAL_GIT" -C "$repo" status --porcelain)$("$REAL_GIT" -C "$repo" add -A -n)" ] || fail "git видит наши файлы после установки"
+  # Прерванная перезапись: временные файлы остались.
+  echo x >"$repo/.env.tmp.abc"; echo x >"$repo/.env.tmp"; mkdir "$repo/.env.tmp.dir"; echo x >"$repo/.env.tmp.dir/.env"; echo x >"$repo/.argus-install.abc"
+  [ -z "$("$REAL_GIT" -C "$repo" status --porcelain)$("$REAL_GIT" -C "$repo" add -A -n)" ] || fail "git видит временные файлы"
+  grep -qx '/private' "$exclude" || fail "свои записи в exclude испорчены"
+  cp "$exclude" "$STATE/exclude"; run || fail "повтор не прошёл"
+  cmp -s "$STATE/exclude" "$exclude" || fail "строки в exclude повторяются"
 }
 # Команды из README с Makefile этого выпуска: версия должна попасть в .env.
 t_legacy_readme() {

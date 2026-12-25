@@ -53,10 +53,24 @@ env_get() {
     sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]#.*$//' -e 's/^#.*$//' -e 's/[[:space:]]*$//' -e "s/^[\"']//" -e "s/[\"']\$//"
 }
 
+# hide_files — наши временные копии .env (в них секреты) и .argus-install не должны попасть в git add -A,
+# а .gitignore прежних выпусков их не знает. Записываем в .git/info/exclude, до первого такого файла.
+hidden=0
+hide_files() {
+  local file p
+  if [ "$hidden" = 1 ] || [ ! -e .git ]; then return 0; fi
+  file="$(git rev-parse --git-path info/exclude)" && mkdir -p "$(dirname "$file")" || return 1
+  if [ -s "$file" ] && [ -n "$(tail -c 1 "$file")" ]; then echo >>"$file" || return 1; fi
+  for p in '/.argus-install*' '/.env.tmp*' '/.env.bak'; do
+    grep -qxF -- "$p" "$file" 2>/dev/null || printf '%s\n' "$p" >>"$file" || return 1
+  done
+  hidden=1
+}
+
 # rewrite_env AWK… — прогнать .env через awk и заменить. Временный файл с секретами — сразу 0600 (mktemp).
 rewrite_env() {
   local tmp
-  tmp="$(mktemp .env.tmp.XXXXXX)" || return 1
+  hide_files && tmp="$(mktemp .env.tmp.XXXXXX)" || return 1
   if awk "$@" >"$tmp" && mv -f "$tmp" .env; then return 0; fi
   rm -f "$tmp"
   return 1
@@ -76,7 +90,8 @@ set_var() {
 # Итоговая конфигурация compose со всеми переопределениями: строки «project ИМЯ»,
 # «volume ИМЯ» — тома служб, которые запустит up (с учётом профилей), «port ПРОТОКОЛ АДРЕС ПОРТ»;
 # «once ИМЯ» — том, который подключают только разовые службы (restart: "no");
-# «spec ИМЯ JSON» — как создать том (внешний создаёт не ARGUS).
+# «spec ИМЯ JSON» — как создать том (внешний создаёт не ARGUS), «opts ИМЯ СУММА» — его драйвер и
+# driver_opts суммой: в них бывают пароли.
 # Чего ещё нет в .env (до init) — заглушки.
 compose_info() {
   local v vars=()
@@ -85,7 +100,7 @@ compose_info() {
     if [ -z "${!v:-}" ] && [ -z "$(env_get "$v")" ]; then vars+=("$v=x"); fi
   done < <(grep -oE '\$\{[A-Z0-9_]+:\?' docker-compose.yml | tr -d '${:?' | sort -u)
   env ${vars[@]+"${vars[@]}"} docker compose "$@" config --format json </dev/null | python3 -I -c '
-import json, sys
+import hashlib, json, sys
 try:
     c = json.load(sys.stdin)
 except ValueError:  # причину уже напечатал compose
@@ -103,6 +118,8 @@ for key, once in users.items():
     print("volume", name)
     if not spec.get("external"):
         print("spec", name, json.dumps(dict(spec, key=key)))
+        opts = [spec.get("driver") or "local", {k: str(v) for k, v in (spec.get("driver_opts") or {}).items()}]
+        print("opts", name, hashlib.sha256(json.dumps(opts, sort_keys=True).encode()).hexdigest())
     if all(once) and name == default:
         print("once", name)
 for s in c["services"].values():
@@ -188,38 +205,58 @@ for line in sys.stdin:
     print("volume", name, at, *label)'
 }
 
-# marked DIR PROJECT LINE — есть ли строка в .argus-install этого проекта.
+# marked DIR PROJECT LINE — есть ли строка в .argus-install этого проекта. Отметка действует только в
+# том каталоге, где записана: у перенесённого и скопированного она ничего не доказывает.
 marked() {
-  [ -r "$1/.argus-install" ] && grep -qxF -- "project $2" "$1/.argus-install" && grep -qxF -- "$3" "$1/.argus-install"
+  local mark="$1/.argus-install" dir
+  [ -r "$mark" ] && dir="$(cd "$1" && pwd -P)" && grep -qxF -- "path $dir" "$mark" &&
+    grep -qxF -- "project $2" "$mark" && grep -qxF -- "$3" "$mark"
 }
 
 # remembered DIR PROJECT — из строк volume_ids в stdin оставить свои тома: записанные в .argus-install
-# (те же имя, время создания и метка) и созданные с меткой этой установки.
+# (те же имя, время создания и метка) и ещё не записанные, но с меткой этой установки.
 own_label=io.github.k1dory.argus.installation
 remembered() {
   marked "$1" "$2" "project $2" || return 0
-  awk 'NR == FNR { known[$0] = 1; if ($1 == "installation") id = $2; next }
-    $0 in known || (id != "" && $4 == id)' "$1/.argus-install" -
+  awk 'NR == FNR { known[$0] = 1; if ($1 == "volume") named[$2] = 1; if ($1 == "installation") id = $2; next }
+    $0 in known || (!($2 in named) && id != "" && $4 == id)' "$1/.argus-install" -
 }
 
-# mark_owner PROJECT STARTED LINES — записать в .argus-install номер установки (случайный, один на
-# каталог) и тома LINES (строки volume_ids); прежние верные записи остаются. STARTED=1 — установка
+# mark_owner PROJECT STARTED LINES — записать в .argus-install каталог, номер установки (случайный) и
+# тома LINES (строки volume_ids) с их «opts»; прежние верные записи остаются. STARTED=1 — установка
 # уже запускалась, и без её .env эти тома не открыть.
 mark_owner() {
-  local label="$1" started="$2" id="" old="" tmp
-  if [ -r .argus-install ]; then id="$(sed -n 's/^installation //p' .argus-install)"; fi
+  local label="$1" started="$2" dir id="" old="" kept="" tmp
+  dir="$(pwd -P)"
+  if [ -r .argus-install ] && grep -qxF -- "path $dir" .argus-install; then id="$(sed -n 's/^installation //p' .argus-install)"; fi
   [ -n "$id" ] || id="$(python3 -I -c 'import secrets; print(secrets.token_hex(16))')" || return 1
   if marked . "$label" "project $label"; then old="$(sed -nE 's/^volume ([^ ]+) .*/\1/p' .argus-install)"; fi
   if marked . "$label" started; then started=1; fi
   # shellcheck disable=SC2086  # имена томов без пробелов
-  old="$(existing_volumes $old | volume_ids | remembered . "$label")" && tmp="$(mktemp .argus-install.XXXXXX)" || return 1
+  old="$(existing_volumes $old | volume_ids | remembered . "$label")" && hide_files && tmp="$(mktemp .argus-install.XXXXXX)" || return 1
+  if [ -n "$old" ] && [ "${adopt:-0}" = 0 ]; then
+    kept="$(awk 'NR == FNR { have[$2] = 1; next } $1 == "opts" && ($2 in have)' <(printf '%s\n' "$old") .argus-install)"
+  fi
   if {
-    printf 'project %s\ninstallation %s\n' "$label" "$id"
+    printf 'path %s\nproject %s\ninstallation %s\n' "$dir" "$label" "$id"
     printf '%s\n' "$old" "$3" | sed '/^$/d' | sort -u
+    # «opts» тома, у которого осталась прежняя запись, — прежние, остальных — из нынешней конфигурации.
+    printf '%s\n' "$old" "$kept" "$3" "$info" | awk '$1 == "volume" && NF > 2 { have[$2] = 1 }
+      $1 == "opts" { if (!($2 in opts)) { opts[$2] = $0; order[++n] = $2 } }
+      END { for (i = 1; i <= n; i++) if (order[i] in have) print opts[order[i]] }'
     if [ "$started" = 1 ]; then echo started; fi
   } >"$tmp" && chmod 644 "$tmp" && mv -f "$tmp" .argus-install; then return 0; fi
   rm -f "$tmp"
   return 1
+}
+
+# changed_volumes — свои тома, у которых в конфигурации сменились driver или driver_opts. Compose
+# сравнивает их сам, но только у томов, которые создал он.
+changed_volumes() {
+  marked . "$project" "project $project" || return 0
+  printf '%s\n' "$accepted" "$info" | awk 'NR == FNR { known[$0] = 1; if ($1 == "opts") opts[$2] = $0; next }
+    $1 == "volume" && NF > 2 && ($0 in known) { same[$2] = 1 }
+    $1 == "opts" && ($2 in same) && ($2 in opts) && opts[$2] != $0 { printf "%s ", $2 }' .argus-install -
 }
 
 # create_volumes VOLUME… — создать тома, как их создал бы compose, но с меткой этой установки: по ней
@@ -295,7 +332,7 @@ scan_containers() {
 # контейнеры и все остальные тома свои — свой и он. Признанные тома — в accepted (строки volume_ids).
 accepted=""
 check_owner() {
-  local target="$1" label="$2" found labelled="" ids known line name foreign="" other="" once=""
+  local target="$1" label="$2" found labelled="" ids known line name foreign="" other="" once="" was
   shift 2
   accepted=""
   scan_containers "$target" "$label"
@@ -335,6 +372,11 @@ but $target has no .env with their passwords. No containers were touched.
   A separate installation needs a directory with a different name (install.sh --dir)"
   fi
   if [ -z "$foreign" ] || { [ "${adopt:-0}" = 1 ] && [ -f "$target/.env" ]; }; then return 0; fi
+  was="$(sed -n 's/^path //p' "$target/.argus-install" 2>/dev/null)" || was=""
+  if [ -n "$was" ] && [ "$was" != "$target" ]; then
+    say "Каталог перенесён или скопирован из $was: его прежняя отметка о томах здесь не действует. Перенесли — повторите с --adopt; это копия — данные чужие" \
+      "This directory was moved or copied from $was, so its record of volumes does not count here. If you moved it, try again with --adopt; if it is a copy, the data is not its own" >&2
+  fi
   die "конфигурация проекта «$label» подключает существующие тома: $foreign
 но не видно, что они принадлежат установке в $target. Контейнеры не тронуты.
   Это её данные (установка старая, тома перенесены или восстановлены): повторите с --adopt
@@ -375,7 +417,13 @@ start_stack() {
 
 # remember — записать признанные тома. Пока .env нет, установка не запускалась.
 remember() {
-  local started=0
+  local started=0 changed
+  changed="$(changed_volumes)"
+  [ -z "$changed" ] || [ "${adopt:-0}" = 1 ] ||
+    die "в конфигурации сменились driver или driver_opts существующих томов: $changed. Docker их не применит: данные останутся на прежнем месте. Контейнеры не тронуты.
+  Верните прежние настройки; оставить том как есть — повторите с --adopt; перенести данные — backup.sh, новый том, restore.sh" \
+      "driver or driver_opts changed for existing volumes: $changed. Docker will not apply them: the data stays where it was. No containers were touched.
+  Put the old settings back; to keep the volume as it is, try again with --adopt; to move the data, use backup.sh, a new volume and restore.sh"
   if [ -f .env ]; then started=1; fi
   mark_owner "$project" "$started" "$accepted" ||
     die "не удалось записать $PWD/.argus-install. Контейнеры не тронуты" "could not write $PWD/.argus-install. No containers were touched"
@@ -653,6 +701,7 @@ Database migrations cannot be undone: going back to the previous version needs t
   fi
 
   undo_ref="$(git symbolic-ref -q --short HEAD || git rev-parse HEAD)"
+  hide_files || stop "не удалось записать .git/info/exclude" "could not write .git/info/exclude"
   c="$(mktemp .env.tmp.XXXXXX)"
   cp -p .env "$c"
   undo_env="$c"

@@ -57,6 +57,7 @@ printf '#!/bin/sh\necho "cosign $*" >>"$LOG"\nexit "${COSIGN_FAIL:-0}"\n' >"$tmp
 cat >"$tmp/bin/awk" <<'STUB'
 #!/bin/sh
 for f in .env.tmp*; do [ ! -e "$f" ] || ls -l "$f" | cut -c1-10 >>"$STATE/modes"; done
+[ ! -e "$STATE/watch-git" ] || [ ! -e .git ] || { git status --porcelain; git add -A -n; ls -d .env.tmp* >>"$STATE/seen" 2>/dev/null; } >>"$STATE/leaks"
 exec "$REAL_AWK" "$@"
 STUB
 chmod +x "$tmp/bin/"*
@@ -115,6 +116,18 @@ t_upgrade() {
   # Из rc10 в 1.0.0 — выпуск новее предварительного.
   argus upgrade v1.0.0 --yes || fail "1.0.0 принята за старую"
   version_is 1.0.0
+}
+# Выпуск, .gitignore которого не знает наших файлов: git их не видит, и обновлению они не мешают.
+t_git_clean() {
+  setup v1.0.0-rc9
+  (cd "$work" && printf '.env\n' >.gitignore && git -c user.name=t -c user.email=t@example.org commit -qam old && rm -f .git/info/exclude)
+  : >"$STATE/watch-git"
+  argus init --no-up || fail "init не прошёл"; argus pin 1.0.0-rc9 || fail "pin не прошёл"
+  [ -s "$STATE/seen" ] || fail "перезапись .env не проверена"
+  [ ! -s "$STATE/leaks" ] || fail "git видит наши файлы: $(cat "$STATE/leaks")"
+  argus claim || fail "claim не прошёл"
+  [ -z "$(cd "$work" && git status --porcelain && git add -A -n)" ] || fail "git видит .argus-install"
+  argus upgrade v1.0.0-rc10 --yes || fail "обновление не прошло"
 }
 t_backup_confirmed() {
   setup v1.0.0-rc9
