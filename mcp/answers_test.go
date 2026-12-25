@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -279,5 +280,106 @@ func TestAliasIsTrimmedLikeConsole(t *testing.T) {
 		if out, isErr := s.call("get_actor", map[string]any{"alias": subj}); subj == "" || isErr || strings.Contains(out, "alice") {
 			t.Errorf("%q, псевдоним %q: %s", name, subj, out)
 		}
+	}
+}
+
+// Признаки неполного ответа доходят до модели в обоих профилях. Перечень — по инструментам:
+// новому нужен свой (хотя бы пустой), чтобы форма не отбросила такое поле молча.
+func TestPartialAnswerMarkersReachModel(t *testing.T) {
+	type answer struct {
+		body    string
+		markers []string // путь через точку
+	}
+	search := func(row, partial string) answer {
+		return answer{`{"rows":[` + row + `],"total":1,"page":1,"pageSize":50,"series":[],"facets":[],` + partial + `,"error":null,"ms":4}`,
+			[]string{"total", "total_exact", "has_more", "facets_sample", "incomplete", "notice"}}
+	}
+	const (
+		event    = `{"time":"2026-08-14 04:01:38","source":"a"}`
+		alert    = `{"time":"2026-08-14 04:01:38","rule_id":5710}`
+		noSeries = `"total_exact":false,"has_more":true,"facets_sample":10000,"incomplete":["series"],"notice":"распределение и итог не посчитаны"`
+		noFacets = `"total_exact":true,"has_more":false,"facets_sample":null,"incomplete":["facets"],"notice":"поля не посчитаны"`
+	)
+	tools := map[string][]answer{
+		"search_events":  {search(event, noSeries), search(event, noFacets)},
+		"search_alerts":  {search(alert, noSeries), search(alert, noFacets)},
+		"get_log":        {{`{"items":[],"count":0}`, []string{"count"}}},
+		"list_incidents": {{`{"rows":[],"total":120,"page":3,"pageSize":50}`, []string{"total", "page", "pageSize"}}},
+		"sources_health": {{`{"sources":[{"source":"a"}],"omitted":7,"checked_at":"2026-08-14T05:00:00.000Z"}`, []string{"omitted"}}},
+		"get_incident": {{`{"incident":{"incident_id":"INC-7","rule_id":"r-1"},"history":[],"history_truncated":true,"comments":[],"comments_truncated":true,"actions":[],
+			"verdict":{"incident_id":"INC-7","evaluated_at":"2026-08-14 04:02:00","missing":["журнал узла"],"error":"timeout"}}`,
+			[]string{"history_truncated", "comments_truncated", "verdict.missing", "verdict.error"}},
+			{`{"incident":{"incident_id":"INC-7","rule_id":"r-1"},"verdict":null,"verdict_hidden":true}`, []string{"verdict_hidden"}}},
+		"get_actor": {{`{"person":{"person_id":"p"},"timeline":[],"incidents":[],"limit":100,"missing":["таймлайн"]}`, []string{"missing", "limit"}}},
+		"trial_queue": {{`{"rule_id":"r-1","instruction_version":"","instruction_problem":"инструкция длиннее предела","queue":{"total":3,"done":1,"incidents":[]}}`,
+			[]string{"instruction_problem", "queue.total", "queue.done"}}},
+		"get_instruction": nil, // ответ — текст; причина непримененной инструкции — в instruction_problem_test.go
+		"submit_verdict":  nil, // запись
+	}
+	for tool := range everyTool {
+		if _, ok := tools[tool]; !ok {
+			t.Errorf("%s: не перечислены признаки неполного ответа", tool)
+		}
+	}
+	at := func(doc any, path string) (any, bool) {
+		var ok bool
+		for _, k := range strings.Split(path, ".") {
+			m, _ := doc.(map[string]any)
+			if doc, ok = m[k]; !ok {
+				return nil, false
+			}
+		}
+		return doc, true
+	}
+	// sessionTo — режим прогона: карточка там намеренно без разделов и их признаков.
+	call := func(profileName, tool string, a answer, trial bool) (string, bool) {
+		if trial {
+			return callWith(t, profileName, tool, a.body, everyTool[tool])
+		}
+		s, con := newRecordingSession(t, profileName)
+		con.set(http.StatusOK, a.body)
+		return s.call(tool, everyTool[tool])
+	}
+	for tool, list := range tools {
+		for _, a := range list {
+			var sent any
+			if err := json.Unmarshal([]byte(a.body), &sent); err != nil {
+				t.Fatal(err)
+			}
+			for _, profileName := range []string{profileFull, profileTriage} {
+				for _, trial := range []bool{false, true} {
+					if tool == "get_incident" && trial || tool == "trial_queue" && !trial || tool == "get_actor" && !trial && profileName == profileTriage {
+						continue // паспорт в triage — только по псевдониму, его готовит callWith
+					}
+					out, isErr := call(profileName, tool, a, trial)
+					var got any
+					if err := json.Unmarshal([]byte(strings.TrimPrefix(out, untrustedNotice)), &got); isErr || err != nil {
+						t.Errorf("%s/%s: isErr=%v %v %s", profileName, tool, isErr, err, out)
+						continue
+					}
+					for _, path := range a.markers {
+						want, ok := at(sent, path)
+						if !ok {
+							t.Fatalf("%s: в примере нет %s", tool, path)
+						}
+						if v, ok := at(got, path); !ok || !reflect.DeepEqual(v, want) {
+							t.Errorf("%s/%s, прогон=%v: %s = %v, консоль ответила %v", profileName, tool, trial, path, v, want)
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+// Текст notice проходит обычную редакцию.
+func TestSearchNoticeIsRedacted(t *testing.T) {
+	body := `{"rows":[],"total":0,"incomplete":["facets"],"notice":"не посчитано: ` + piiSubject + ` password=` + leakedToken + `"}`
+	for _, tool := range []string{"search_events", "search_alerts"} {
+		out, isErr := callWith(t, profileTriage, tool, body, nil)
+		if isErr || !strings.Contains(out, "не посчитано") {
+			t.Errorf("%s: %s", tool, out)
+		}
+		assertNoLeak(t, tool, out, piiSubject, leakedToken)
 	}
 }
