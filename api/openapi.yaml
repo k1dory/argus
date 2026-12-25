@@ -535,7 +535,7 @@ paths:
         `low_data` — n < `low_data_n`. Ответы DevOps (правила `ops.*`) входят в число ответов и в долю
         ложных (статус закрытия `false_positive`, в том числе у меток 0033), в согласие с агентом — нет.
         Сессия консоли от аналитика или токен API. Учитываются выводы `mode: live`
-        (`POST /api/incidents/{id}/triage`); прогоны на прошлых инцидентах — в `/api/incidents/trial`.
+        (`POST /api/incidents/{id}/triage`); прогоны на прошлых инцидентах сюда не входят.
       operationId: getIncidentAgreement
       security:
         - cookieSession: []
@@ -627,6 +627,7 @@ paths:
                         properties:
                           text: { type: string }
                           version: { type: string, pattern: "^[0-9a-f]{12}$" }
+                  instruction_problem: { type: string, description: "Почему инструкция из файла правила не применена; поля нет — такой проблемы нет." }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotFound" }
@@ -639,7 +640,9 @@ paths:
         Вывод показывается в карточке как подсказка; статус инцидента не меняется. Доступ —
         только `ARGUS_AGENT_TOKEN`, который больше ничего не открывает. `mode: live` — открытый
         инцидент; `mode: trial` — прогон инструкции на инциденте, который закрыл человек, одна
-        попытка на агента и версию инструкции. Повтор того же вывода `live` возвращает тот же `id`.
+        попытка на инцидент и версию инструкции, какое бы имя ни назвал агент. Повтор того же
+        вывода возвращает тот же `id`, другой вывод прогона — `already_tried`. Управляющие и
+        невидимые символы в текстах сохраняются кодом: `[U+202E]`.
       operationId: submitIncidentVerdict
       security:
         - agentToken: []
@@ -685,29 +688,31 @@ paths:
       tags: [incidents]
       summary: Прогон инструкции на прошлых инцидентах
       description: |
-        `queue` — закрытые человеком за 180 дней инциденты правила, которые агент ещё не разобрал
-        по текущей версии инструкции (только номера). `reports` — сравнение его выводов с ответами
-        людей по версиям и агентам. Сессия консоли от аналитика или токен API.
+        `queue` — закрытые человеком за 180 дней инциденты правила, ещё не разобранные по текущей
+        версии инструкции: только номера, свежие первыми, не больше `limit`. Разобранные из очереди
+        уходят, следующий запрос вернёт следующие. Сравнение с ответами людей — на странице
+        `/rules/agreement`. Сессия консоли от аналитика или токен API.
       operationId: getInstructionTrial
       security:
         - cookieSession: []
         - apiToken: []
       parameters:
         - { name: rule, in: query, required: true, schema: { type: string, maxLength: 200 } }
-        - { name: agent, in: query, schema: { type: string, default: agent, pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$" } }
+        - { name: agent, in: query, description: Имя для показа; на очередь не влияет., schema: { type: string, default: agent, pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$" } }
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 20 } }
       responses:
         "200":
-          description: Очередь и сводка.
+          description: Очередь.
           content:
             application/json:
               schema:
                 type: object
-                required: [rule_id, agent, instruction_version, queue, reports]
+                required: [rule_id, agent, instruction_version, queue]
                 properties:
                   rule_id: { type: string }
                   agent: { type: string }
                   instruction_version: { type: string, description: "Пусто — у правила нет инструкции." }
+                  instruction_problem: { type: string, description: "Почему инструкция из файла правила не применена; поля нет — такой проблемы нет." }
                   queue:
                     type: object
                     required: [total, done, incidents]
@@ -715,7 +720,6 @@ paths:
                       total: { type: integer }
                       done: { type: integer }
                       incidents: { type: array, items: { $ref: "#/components/schemas/IncidentIdString" } }
-                  reports: { type: array, items: { $ref: "#/components/schemas/TrialReport" } }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
@@ -1676,31 +1680,6 @@ components:
               check: { type: string, maxLength: 300 }
               finding: { type: string, maxLength: 1000 }
         missing: { type: array, maxItems: 10, items: { type: string, maxLength: 300 } }
-    TrialReport:
-      type: object
-      required: [rule_id, rule_title, instruction_version, agent, total, agreement, missed, threats, undecided_threats, false_alarms, undetermined, mistakes]
-      properties:
-        rule_id: { type: string }
-        rule_title: { type: string }
-        instruction_version: { type: string }
-        agent: { type: string }
-        total: { type: integer, description: "Разобрано инцидентов." }
-        agreement: { $ref: "#/components/schemas/AgreementShare" }
-        missed: { type: integer, description: "Человек признал угрозой, агент — нет." }
-        threats: { type: integer, description: "Угроз по ответу человека, включая нерешённые агентом." }
-        undecided_threats: { type: integer, description: "Угрозы, по которым агент ответил undetermined." }
-        false_alarms: { type: integer, description: "Агент поднял тревогу, человек угрозы не нашёл." }
-        undetermined: { type: integer }
-        mistakes:
-          type: array
-          items:
-            type: object
-            required: [incident_id, agent, human, summary]
-            properties:
-              incident_id: { $ref: "#/components/schemas/IncidentIdString" }
-              agent: { type: string }
-              human: { type: string }
-              summary: { type: string }
     IncidentLabel:
       type: object
       required: [event_id, incident_id, changed_at, actor, status, disposition, escalate, severity_level, severity_correct, attack_tactic, attack_technique, attack_version, ops_cause, ops_act_now, ops_urgency, ops_action, blind, reason, rule_id, rule_title, level, tags]

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -16,8 +17,8 @@ const agentTok = "agent-token-0123456789-0123456789-abc"
 
 const closedCard = `{"incident":{"incident_id":"INC-7","rule_id":"r-1","rule_title":"T","level":"high","status":"false_positive",
  "owner":"OWNER-LEAK","note":"NOTE-LEAK","updated_at":"UPDATED-LEAK","similar":["INC-3 · closed · SIMILAR-LEAK"],"actor_name":"i.petrov","node":"db-01",
- "chain":["chain-row"],"new_field":"FUTURE-LEAK"},"history":[{"status":"false_positive","reason":"HISTORY-LEAK"}],
- "verdict":{"summary_ru":"MODEL-LEAK"},"actions":[{"detail":"ACTION-LEAK"}],"comments":[{"body":"COMMENT-LEAK"}],"first_response_at":"RESP-LEAK"}`
+ "chain":["chain-row"],"new_field":"FUTURE-LEAK"},"history":[{"changed_at":"2026-08-14 04:01:40.000","status":"false_positive","reason":"HISTORY-LEAK"}],
+ "verdict":{"incident_id":"INC-7","evaluated_at":"2026-08-14 04:02:00","summary_ru":"MODEL-LEAK"},"actions":[{"ts":"2026-08-14 04:05:00","detail":"ACTION-LEAK"}],"comments":[{"created_at":"2026-08-14 04:10:00.000","body":"COMMENT-LEAK"}],"first_response_at":"RESP-LEAK"}`
 
 type triageConsole struct {
 	posted map[string]any
@@ -33,7 +34,11 @@ func (c *triageConsole) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		_ = json.Unmarshal(b, &c.posted)
 		w.WriteHeader(c.status)
-		_, _ = io.WriteString(w, c.reply)
+		reply := c.reply
+		if reply == "" { // как консоль: подтверждение с режимом из запроса
+			reply = fmt.Sprintf(`{"id":"x","incident_id":"INC-7","mode":%q}`, c.posted["mode"])
+		}
+		_, _ = io.WriteString(w, reply)
 	case r.URL.Path == "/api/incidents/INC-7/triage":
 		_, _ = io.WriteString(w, `{"incident_id":"INC-7","rule_id":"r-1","rule_title":"T","instruction":{"text":"Проверь вход. password=hunter2secret","version":"0123456789ab"}}`)
 	case r.URL.Path == "/api/incidents/INC-8/triage":
@@ -45,7 +50,7 @@ func (c *triageConsole) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/api/incidents/trial":
 		_, _ = io.WriteString(w, `{"rule_id":"r-1","agent":"agent","instruction_version":"0123456789ab","queue":{"total":2,"done":1,"incidents":["INC-7"]},"reports":[{"missed":1,"note":"REPORT-LEAK"}]}`)
 	case strings.HasPrefix(r.URL.Path, "/api/v1/actors/"):
-		_, _ = io.WriteString(w, `{"person":{"person_id":"p"},"incidents":[{"id":"INC-7","status":"STATUS-LEAK","rule_id":"r-1"}]}`)
+		_, _ = io.WriteString(w, `{"person":{"person_id":"p"},"incidents":[{"id":"INC-7","status":"STATUS-LEAK","rule_id":"r-1"}],"timeline":[]}`)
 	default:
 		http.NotFound(w, r)
 	}
@@ -53,7 +58,7 @@ func (c *triageConsole) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func triageSession(t *testing.T, profileName string, o triageOptions) (*session, *triageConsole) {
 	t.Helper()
-	con := &triageConsole{status: http.StatusCreated, reply: `{"id":"x","incident_id":"INC-7","mode":"live"}`}
+	con := &triageConsole{status: http.StatusCreated}
 	srv := httptest.NewServer(con)
 	t.Cleanup(srv.Close)
 	ps, err := newProfiles(profileName, []byte("pseudonym-key-for-tests-0123456789"), nil, nil)

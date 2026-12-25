@@ -6,26 +6,9 @@ import { authorize } from "./auth";
 import type { FormState } from "./actions";
 import { audit } from "./argus-queries";
 import { getPerson, searchOwnerPersons } from "./actors";
+import { withKeyLock } from "./key-lock";
 import { addIpComment, ipProfile, writeIpProfile } from "./ip-profiles";
 import { parseIpComment, parseIpEdit, parseOwnerTerm, type OwnerOption } from "./shared/ip-profile";
-
-// Несколько серверных модулей могут загрузить это действие в одном процессе web.
-// Очередь общая для них, но не координирует разные процессы или реплики.
-const processState = globalThis as typeof globalThis & { argusIpProfileWrites?: Map<string, Promise<void>> };
-const profileWrites = processState.argusIpProfileWrites ??= new Map<string, Promise<void>>();
-
-async function serializeProfile(ip: string, change: () => Promise<FormState>): Promise<FormState> {
-  const previous = profileWrites.get(ip);
-  const { promise, resolve } = Promise.withResolvers<void>();
-  profileWrites.set(ip, promise);
-  try {
-    await previous;
-    return await change();
-  } finally {
-    resolve();
-    if (profileWrites.get(ip) === promise) profileWrites.delete(ip);
-  }
-}
 
 async function record(user: string, action: string, ip: string, save: () => Promise<void>): Promise<FormState> {
   // Do not copy free-form profile text or comments to audit logs.
@@ -51,7 +34,7 @@ export async function saveIpAction(_prev: FormState, form: FormData): Promise<Fo
   const parsed = parseIpEdit(form);
   if (!parsed.ok) return { error: parsed.error };
   const edit = parsed.value;
-  return serializeProfile(edit.ip, async () => {
+  return withKeyLock(`ip-profile:${edit.ip}`, async () => {
     try {
       const current = await ipProfile(edit.ip);
       if ((current?.revision ?? "") !== edit.revision) return { error: tr("Карточка изменилась. Обновите страницу и проверьте правки.") };

@@ -7,11 +7,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strings"
+	"unicode/utf16"
 
 	"github.com/devitex-soft/argus/triage/redact"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -66,7 +66,11 @@ var (
 	trialIncidentRow    = without(incidentRow, "status", "owner", "note", "updated_at", "similar")
 	trialCardShape      = redact.Shape{"incident": trialIncidentRow}
 	trialIncidentsShape = redact.Shape{"rows": trialIncidentRow, "total": redact.Leaf, "page": redact.Leaf, "pageSize": redact.Leaf}
-	trialActorShape     = func() redact.Shape {
+	trialQueueShape     = redact.Shape{
+		"rule_id": redact.Leaf, "agent": redact.Leaf, "instruction_version": redact.Leaf, "instruction_problem": redact.Leaf,
+		"queue": redact.Shape{"total": redact.Leaf, "done": redact.Leaf, "incidents": redact.Leaf},
+	}
+	trialActorShape = func() redact.Shape {
 		s := without(actorShape)
 		s["incidents"] = without(actorShape["incidents"], "status")
 		return s
@@ -92,38 +96,128 @@ func incidentID(raw string) (string, error) {
 	return id, nil
 }
 
-// post — запись вывода под отдельным токеном.
-func (c *client) post(ctx context.Context, path, token string, body any) error {
-	b, err := json.Marshal(body)
+// postVerdict — запись вывода под отдельным токеном. Успех — только подтверждение
+// консоли: 201 и JSON с этим же инцидентом и режимом.
+func (c *client) postVerdict(ctx context.Context, id, mode, token string, b []byte) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(c.base, "/")+"/api/incidents/"+id+"/triage", bytes.NewReader(b))
 	if err != nil {
-		return err
+		return &consoleError{text: "вывод не записан: запрос не собран, проверьте ARGUS_URL", detail: err.Error()}
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(c.base, "/")+path, bytes.NewReader(b))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return fmt.Errorf("консоль ARGUS недоступна: %w", err)
+	out, err := c.do(req, token, http.StatusCreated, 1<<20)
+	var se *statusError
+	if errors.As(err, &se) {
+		return newVerdictError(se)
 	}
-	defer resp.Body.Close()
-	out, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-	if err != nil {
-		return fmt.Errorf("чтение ответа консоли: %w", err)
+	var ce *consoleError
+	if errors.As(err, &ce) {
+		return &consoleError{text: "вывод не записан: " + ce.text, detail: ce.detail}
 	}
-	if resp.StatusCode/100 != 2 {
-		var e struct {
-			Detail   string   `json:"detail"`
-			Problems []string `json:"problems"`
-		}
-		if json.Unmarshal(out, &e) == nil && e.Detail != "" {
-			return fmt.Errorf("вывод не принят (%d): %s", resp.StatusCode, strings.Join(append([]string{e.Detail}, e.Problems...), "; "))
-		}
-		return fmt.Errorf("консоль ответила %d: %s", resp.StatusCode, trim(string(out), 500))
+	if err != nil {
+		return err
+	}
+	var saved struct {
+		ID         string `json:"id"`
+		IncidentID string `json:"incident_id"`
+		Mode       string `json:"mode"`
+	}
+	if json.Unmarshal(out, &saved) != nil || saved.ID == "" || !sameIncident(saved.IncidentID, id) || saved.Mode != mode {
+		return &consoleError{text: "запись вывода не подтверждена: " + errUnexpectedAnswer.text}
 	}
 	return nil
+}
+
+// verdictError — отказ консоли записать вывод.
+type verdictError struct {
+	*statusError
+	Code     string   `json:"error"`
+	Detail   string   `json:"detail"`
+	Problems []string `json:"problems"`
+}
+
+func newVerdictError(se *statusError) *verdictError {
+	e := &verdictError{}
+	if json.Unmarshal(se.body, e) != nil {
+		e = &verdictError{}
+	}
+	e.statusError = se
+	return e
+}
+
+func (e *verdictError) Error() string {
+	if e.Detail == "" {
+		return e.statusError.Error()
+	}
+	return fmt.Sprintf("вывод не принят (%d): %s", e.status, strings.Join(append([]string{e.Detail}, e.Problems...), "; "))
+}
+
+// verdictRefusals — причины отказа своими словами, по коду консоли.
+var verdictRefusals = map[string]string{
+	"bad_request":         "запрос не разобран",
+	"payload_too_large":   "вывод слишком большой, сократите тексты",
+	"invalid_verdict":     "исправьте поля",
+	"not_found":           "инцидент не найден",
+	"incident_closed":     "инцидент уже завершён",
+	"not_labeled":         "прогон — только по инцидентам, которые закрыл человек с ответом",
+	"instruction_changed": "инструкция изменилась: получите её заново через get_instruction и повторите проверку",
+	"no_instruction":      "у правила нет инструкции — проверять нечего",
+	"already_tried":       "инцидент уже разобран по этой версии инструкции",
+	"too_many_verdicts":   "по инциденту уже слишком много выводов",
+	"unavailable":         "не отвечает хранилище или движок, повторите позже",
+}
+
+// Пределы полей вывода — те же, что проверяет консоль (web/src/lib/shared/agent-verdict.ts).
+const (
+	maxSummary = 2000
+	maxCheck   = 300
+	maxFinding = 1000
+	maxMissing = 300
+	// maxVerdictBody — предел тела запроса, байт (VERDICT_MAX_BYTES).
+	maxVerdictBody = 128 << 10
+)
+
+var verdictFieldRe = regexp.MustCompile(`^(?:agent|mode|instruction_version|verdict|confidence|summary|checks|missing|checks\[\d{1,3}\](?:\.check|\.finding)|missing\[\d{1,3}\])$`)
+
+func verdictFieldHint(field string) string {
+	switch {
+	case strings.HasSuffix(field, ".check"):
+		return fmt.Sprintf("текст от 1 до %d символов", maxCheck)
+	case strings.HasSuffix(field, ".finding"):
+		return fmt.Sprintf("текст от 1 до %d символов", maxFinding)
+	case strings.HasPrefix(field, "missing["):
+		return fmt.Sprintf("текст от 1 до %d символов", maxMissing)
+	}
+	return map[string]string{
+		"agent":               "латиница, цифры, . _ - (до 64)",
+		"instruction_version": "значение из get_instruction",
+		"verdict":             "true_positive, benign_true_positive, false_positive или undetermined",
+		"confidence":          "high, medium или low",
+		"summary":             fmt.Sprintf("текст от 1 до %d символов", maxSummary),
+		"checks":              "от 1 до 20 проверок",
+		"missing":             "не больше 10 пунктов",
+	}[field]
+}
+
+// forModel — отказ для профиля triage. В запросе были настоящие имена, и ответ
+// консоли или прокси может их повторить, поэтому из ответа берутся только код и
+// названия полей, а текст — свой.
+func (e *verdictError) forModel() string {
+	reason, ok := verdictRefusals[e.Code]
+	if !ok {
+		return fmt.Sprintf("вывод не записан: консоль ответила %d", e.status)
+	}
+	parts := []string{reason}
+	for _, pr := range e.Problems {
+		field, _, _ := strings.Cut(pr, ":")
+		if !verdictFieldRe.MatchString(field) {
+			continue
+		}
+		if h := verdictFieldHint(field); h != "" {
+			field += ": " + h
+		}
+		parts = append(parts, field)
+	}
+	return fmt.Sprintf("вывод не принят (%d): %s", e.status, strings.Join(parts, "; "))
 }
 
 type checkIn struct {
@@ -150,18 +244,107 @@ type trialQueueIn struct {
 
 var pseudonymInText = regexp.MustCompile(`\b(?:subj|host)-[0-9a-f]{10}\b`)
 
-// restore — псевдонимы профиля triage в тексте вывода → настоящие имена: карточку
-// читает человек внутри контура. Модели восстановленный текст не возвращается.
-func (p *profile) restore(s string) string {
+// maxCardName — длиннее имя в карточке обрезается с пометкой.
+const maxCardName = 256
+
+// cardText — текст вывода для карточки, предел — max символов. Псевдонимы профиля
+// triage становятся настоящими именами: карточку читает человек внутри контура, модели
+// восстановленный текст не возвращается. Имена пишет в том числе атакующий, и отказа
+// из-за них модель исправить не может: она их не видит. Поэтому то, что консоль не
+// принимает (управляющие и невидимые символы), показано кодом, слишком длинное имя
+// обрезано с пометкой, а имя, с которым текст превысил бы предел, остаётся псевдонимом.
+//
+// names=false — псевдонимы не заменяются.
+func (p *profile) cardText(s string, max int, names bool) string {
+	s = strings.TrimSpace(visible(strings.ReplaceAll(s, "\r\n", "\n"), "\n\t"))
+	total := textLen(s)
+	if !names || total > max {
+		return s // сократить может сама модель: отказ консоли не зависит от длины имён
+	}
+	found := pseudonymInText.FindAllString(s, -1)
+	count := map[string]int{}
+	for _, m := range found {
+		count[m]++
+	}
+	shown := map[string]string{}
+	for _, m := range found {
+		real, ok := p.red.Resolve(m)
+		if _, done := shown[m]; done || !ok {
+			continue
+		}
+		name := cardName(real)
+		if grow := count[m] * (textLen(name) - textLen(m)); total+grow <= max {
+			shown[m] = name
+			total += grow
+		}
+	}
 	return pseudonymInText.ReplaceAllStringFunc(s, func(m string) string {
-		if real, ok := p.red.Resolve(m); ok {
-			return real
+		if name, ok := shown[m]; ok {
+			return name
 		}
 		return m
 	})
 }
 
-const noInstruction = "У этого правила нет инструкции. Действуй по общему порядку: проверь, что было с тем же субъектом и узлом " +
+func cardName(real string) string {
+	name := visible(real, "")
+	n := textLen(name)
+	if n <= maxCardName {
+		return name
+	}
+	cut, used := 0, 0
+	for i, r := range name {
+		if used += len(utf16.AppendRune(nil, r)); used > maxCardName-40 {
+			cut = i
+			break
+		}
+	}
+	return fmt.Sprintf("%s…[имя обрезано, всего %d]", name[:cut], n)
+}
+
+// textLen — длина, как её считает консоль (JavaScript): в единицах UTF-16.
+func textLen(s string) int { return len(utf16.Encode([]rune(s))) }
+
+// visible — управляющие символы, невидимые и меняющие направление письма, кроме
+// перечисленных в keep, — кодом: [U+202E]. Набор — UNSAFE из agent-verdict.ts, плюс
+// перевод строки и табуляция.
+func visible(s, keep string) string {
+	var b strings.Builder
+	for _, r := range s {
+		unsafe := r < 0x20 || r >= 0x7f && r <= 0x9f || r >= 0x200b && r <= 0x200f || r >= 0x2028 && r <= 0x202e || r >= 0x2060 && r <= 0x2069 || r == 0xfeff
+		if unsafe && !strings.ContainsRune(keep, r) {
+			fmt.Fprintf(&b, "[U+%04X]", r)
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// verdictBody — тело запроса с выводом. HTML не экранируется: «<» занял бы шесть байт
+// вместо одного, и вывод в пределах всех полей не поместился бы в предел тела.
+func (p *profile) verdictBody(in verdictIn, mode string, names bool) ([]byte, error) {
+	checks := make([]checkIn, 0, len(in.Checks))
+	for _, x := range in.Checks {
+		checks = append(checks, checkIn{Check: p.cardText(x.Check, maxCheck, names), Finding: p.cardText(x.Finding, maxFinding, names)})
+	}
+	missing := make([]string, 0, len(in.Missing))
+	for _, m := range in.Missing {
+		missing = append(missing, p.cardText(m, maxMissing, names))
+	}
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	err := enc.Encode(map[string]any{
+		"agent": in.Agent, "mode": mode, "instruction_version": in.InstructionVersion, "verdict": in.Verdict,
+		"confidence": in.Confidence, "summary": p.cardText(in.Summary, maxSummary, names), "checks": checks, "missing": missing,
+	})
+	return bytes.TrimSpace(b.Bytes()), err
+}
+
+const noInstruction = "У этого правила нет инструкции. " + generalOrder
+
+const generalOrder = "Действуй по общему порядку: проверь, что было с тем же субъектом и узлом " +
 	"за час до события и час после, случалось ли такое раньше, и есть ли этому рабочее объяснение в журнале."
 
 const answerRules = "Как отвечать:\n" +
@@ -178,7 +361,7 @@ func addTriageTools(server *mcp.Server, c *client, ps *profiles, o triageOptions
 			if err != nil {
 				return p.toolError(err)
 			}
-			body, err := c.get(ctx, "/api/incidents/"+id+"/triage", nil)
+			body, err := c.get(ctx, "/api/incidents/"+id+"/triage", nil, instructionAnswer(id))
 			if err != nil {
 				return p.toolError(err)
 			}
@@ -188,14 +371,17 @@ func addTriageTools(server *mcp.Server, c *client, ps *profiles, o triageOptions
 					Text    string `json:"text"`
 					Version string `json:"version"`
 				} `json:"instruction"`
+				Problem string `json:"instruction_problem"` // необязательно: почему инструкция из файла не применена
 			}
-			if err := json.Unmarshal(body, &r); err != nil {
-				return p.toolError(fmt.Errorf("ответ консоли не разбирается: %w", err))
+			if json.Unmarshal(body, &r) != nil {
+				return p.toolError(errUnexpectedAnswer)
 			}
 			text, version := noInstruction, ""
 			if r.Instruction != nil {
 				// Инструкцию пишет владелец, но секреты и ПДн из неё в модель тоже не уходят.
 				text, version = p.red.Text(r.Instruction.Text), r.Instruction.Version
+			} else if r.Problem != "" {
+				text = "Инструкция у этого правила есть, но не применена: " + p.red.Text(r.Problem) + ". Напиши об этом в выводе (missing), чтобы её исправили. " + generalOrder
 			}
 			out := fmt.Sprintf("Инцидент %s, правило %s, instruction_version: %q\n\n%s\n\n%s", id, r.RuleID, version, text, answerRules)
 			if o.agentToken != "" {
@@ -221,18 +407,14 @@ func addTriageTools(server *mcp.Server, c *client, ps *profiles, o triageOptions
 			if in.Agent == "" {
 				in.Agent = "agent"
 			}
-			checks := make([]checkIn, 0, len(in.Checks))
-			for _, x := range in.Checks {
-				checks = append(checks, checkIn{Check: p.restore(x.Check), Finding: p.restore(x.Finding)})
+			body, err := p.verdictBody(in, mode, true)
+			if err == nil && len(body) > maxVerdictBody {
+				// Имена не должны решать, примет ли консоль вывод.
+				body, err = p.verdictBody(in, mode, false)
 			}
-			missing := make([]string, 0, len(in.Missing))
-			for _, m := range in.Missing {
-				missing = append(missing, p.restore(m))
+			if err == nil {
+				err = c.postVerdict(ctx, id, mode, o.agentToken, body)
 			}
-			err = c.post(ctx, "/api/incidents/"+id+"/triage", o.agentToken, map[string]any{
-				"agent": in.Agent, "mode": mode, "instruction_version": in.InstructionVersion, "verdict": in.Verdict,
-				"confidence": in.Confidence, "summary": p.restore(in.Summary), "checks": checks, "missing": missing,
-			})
 			if err != nil {
 				return p.toolError(err)
 			}
@@ -253,14 +435,11 @@ func addTriageTools(server *mcp.Server, c *client, ps *profiles, o triageOptions
 			if in.Limit > 0 {
 				q.Set("limit", fmt.Sprint(in.Limit))
 			}
-			body, err := c.get(ctx, "/api/incidents/trial", q)
+			body, err := c.get(ctx, "/api/incidents/trial", q, trialAnswer(in.RuleID))
 			if err != nil {
 				return p.toolError(err)
 			}
 			// reports не отдаются: по изменению сводки агент узнавал бы ответы людей.
-			return p.renderShaped(body, redact.Shape{
-				"rule_id": redact.Leaf, "agent": redact.Leaf, "instruction_version": redact.Leaf,
-				"queue": redact.Shape{"total": redact.Leaf, "done": redact.Leaf, "incidents": redact.Leaf},
-			}, false, true)
+			return p.renderShaped(body, trialQueueShape, false, true)
 		})
 }

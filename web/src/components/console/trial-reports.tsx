@@ -51,8 +51,8 @@ export function TrialReports({ reports }: { reports: TrialReport[] }) {
         </Table>
       </div>
       {reports.filter((r) => r.mistakes.length > 0).map((r) => (
-        <details key={`${r.rule_id}|${r.instruction_version}|${r.agent}`} open={r.missed > 0}>
-          <summary className="cursor-pointer text-sm text-muted-foreground hover:text-foreground">{tr("Где разошлись: ")}{r.rule_title || r.rule_id} · <span className="font-mono text-[12px]">{r.instruction_version} · {r.agent}</span> · {fmtNum(r.mistakes.length)}</summary>
+        <details key={`${r.rule_id}|${r.instruction_version}|${r.agent}`} className="group" open={r.missed > 0}>
+          <summary className="cursor-pointer text-sm text-muted-foreground hover:text-foreground"><span aria-hidden className="mr-1.5 inline-block transition-transform group-open:rotate-90">›</span>{tr("Где разошлись: ")}{r.rule_title || r.rule_id} · <span className="font-mono text-[12px]">{r.instruction_version} · {r.agent}</span> · {fmtNum(r.mistakes.length)}</summary>
           <ul className="mt-2 space-y-2 border-l border-[var(--border-strong)] pl-3 text-sm">
             {r.mistakes.slice(0, 50).map((m) => (
               <li key={m.incident_id} className="[overflow-wrap:anywhere]">
@@ -64,7 +64,7 @@ export function TrialReports({ reports }: { reports: TrialReport[] }) {
           </ul>
         </details>
       ))}
-      <p className="text-[12px] leading-relaxed text-muted-foreground">{tr("Пропущенная угроза — человек признал атаку, агент нет. Пока инцидентов меньше {0}, доля ненадёжна. На каждую версию инструкции у агента одна попытка.", LOW_DATA_N)}</p>
+      <p className="text-[12px] leading-relaxed text-muted-foreground">{tr("Пропущенная угроза — человек признал атаку, агент нет. Пока инцидентов меньше {0}, доля ненадёжна. На инцидент и версию инструкции — одна попытка, под любым именем агента.", LOW_DATA_N)}</p>
     </div>
   );
 }

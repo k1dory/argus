@@ -30,7 +30,11 @@ const nextConfig: NextConfig = {
     staleTimes: { dynamic: 30 },
   },
   async headers() {
-    return [{ source: "/:path*", headers: securityHeaders }];
+    return [
+      { source: "/:path*", headers: securityHeaders },
+      // Мимо proxy (см. matcher в src/proxy.ts): отдаёт только JSON, загружать ему нечего.
+      { source: "/api/incidents/:id/triage", headers: [{ key: "Content-Security-Policy", value: "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" }] },
+    ];
   },
   // Страницы Wazuh переехали под /wazuh (необязательный модуль): закладки на
   // старые адреса ведут туда же. Выключенный модуль отвечает там 404.
