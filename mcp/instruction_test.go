@@ -17,8 +17,8 @@ const agentTok = "agent-token-0123456789-0123456789-abc"
 
 const closedCard = `{"incident":{"incident_id":"INC-7","rule_id":"r-1","rule_title":"T","level":"high","status":"false_positive",
  "owner":"OWNER-LEAK","note":"NOTE-LEAK","updated_at":"UPDATED-LEAK","similar":["INC-3 · closed · SIMILAR-LEAK"],"actor_name":"i.petrov","node":"db-01",
- "chain":["chain-row"],"new_field":"FUTURE-LEAK"},"history":[{"status":"false_positive","reason":"HISTORY-LEAK"}],
- "verdict":{"summary_ru":"MODEL-LEAK"},"actions":[{"detail":"ACTION-LEAK"}],"comments":[{"body":"COMMENT-LEAK"}],"first_response_at":"RESP-LEAK"}`
+ "chain":["chain-row"],"new_field":"FUTURE-LEAK"},"history":[{"changed_at":"2026-08-14 04:01:40.000","status":"false_positive","reason":"HISTORY-LEAK"}],
+ "verdict":{"incident_id":"INC-7","evaluated_at":"2026-08-14 04:02:00","summary_ru":"MODEL-LEAK"},"actions":[{"ts":"2026-08-14 04:05:00","detail":"ACTION-LEAK"}],"comments":[{"created_at":"2026-08-14 04:10:00.000","body":"COMMENT-LEAK"}],"first_response_at":"RESP-LEAK"}`
 
 type triageConsole struct {
 	posted map[string]any

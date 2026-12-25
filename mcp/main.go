@@ -452,7 +452,7 @@ func searchTool(c *client, ps *profiles, index string) func(context.Context, *mc
 				q.Set("raw", "0")
 			}
 		}
-		body, err := c.get(ctx, "/api/search", q, rowsWith("rows", "time"))
+		body, err := c.get(ctx, "/api/search", q, searchAnswer)
 		if err != nil {
 			return p.toolError(err, resolved) // консоль может процитировать запрос с исходным субъектом
 		}
@@ -557,7 +557,7 @@ func newServer(c *client, ps *profiles, o triageOptions) *mcp.Server {
 			if err != nil {
 				return p.toolError(err)
 			}
-			return p.render(body, redact.Shape{"sources": redact.Shape{redact.Any: redact.Leaf}, "checked_at": redact.Leaf}, false)
+			return p.render(body, sourcesShape, false)
 		})
 	mcp.AddTool(server, &mcp.Tool{Name: "get_actor", Description: "Паспорт субъекта: по алиасу (логин, email, IP, uid, узел — значение из события или псевдоним subj-…) или person_id — кто это с учётом времени действия алиасов, и что он делал за период: входы, узлы и сеансы, сеть, приложения, изменения, инциденты, таймлайн. Не привязан / неоднозначно — обычный ответ со status. " + untrustedNotice}, actorTool(c, ps, time.Now))
 	addTriageTools(server, c, ps, o)

@@ -146,6 +146,7 @@ func searchShape(index string) redact.Shape {
 
 var (
 	logShape       = redact.Shape{"items": logRow, "count": redact.Leaf, "error": redact.Leaf}
+	sourcesShape   = redact.Shape{"sources": redact.Shape{redact.Any: redact.Leaf}, "checked_at": redact.Leaf}
 	incidentsShape = redact.Shape{"rows": incidentRow, "total": redact.Leaf, "page": redact.Leaf, "pageSize": redact.Leaf}
 	cardShape      = redact.Shape{
 		"incident": incidentRow, "first_response_at": redact.Leaf,

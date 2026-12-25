@@ -1,10 +1,13 @@
 package main
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/devitex-soft/argus/triage/redact"
 )
 
 // answers — консоль, отвечающая кодом 200 (POST — 201) заданным телом; резолв алиаса — отдельно.
@@ -15,6 +18,28 @@ func answers(body string) http.HandlerFunc {
 		}
 		_, _ = io.WriteString(w, body)
 	}
+}
+
+// callWith — вызов инструмента, на который консоль отвечает телом body. get_actor в triage
+// принимает только псевдоним, поэтому там модель сначала видит его в карточке, а резолв
+// приводит к персоне из args.
+func callWith(t *testing.T, profileName, tool, body string, args map[string]any) (string, bool) {
+	t.Helper()
+	if tool != "get_actor" || profileName != profileTriage {
+		return sessionTo(t, answers(body), profileName).call(tool, args)
+	}
+	s := sessionTo(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/incidents/INC-7":
+			_, _ = io.WriteString(w, `{"incident":{"incident_id":"INC-7","rule_id":"r-1","actor_name":"i.petrov"}}`)
+		case r.URL.Path == "/api/v1/actors":
+			_ = json.NewEncoder(w).Encode(map[string]any{"alias": jsConsoleTrim(r.URL.Query().Get("alias")), "status": "resolved", "matches": []any{map[string]any{"person_id": args["person_id"]}}})
+		default:
+			_, _ = io.WriteString(w, body)
+		}
+	}), profileName)
+	card, _ := s.call("get_incident", map[string]any{"id": "INC-7"})
+	return s.call("get_actor", map[string]any{"alias": pseudonymInText.FindString(card)})
 }
 
 // Ответ с кодом 200, но не по существу, — ошибка, а не «ничего не найдено», в обоих профилях.
@@ -44,15 +69,12 @@ func TestMalformedAnswerIsError(t *testing.T) {
 			`{"rule_id":"r-1","queue":{"total":0,"done":0,"incidents":[]}}`},
 		"get_actor": {`{"person":{"error":"upstream unavailable"}}`, `{"person":false}`, `{"person":{"person_id":"p"}}`, `{"person":{"person_id":"q"},"timeline":[],"incidents":[]}`,
 			`{"person":{"person_id":"p"},"timeline":false,"incidents":[]}`, `{"person":{"person_id":"p"},"timeline":[{"error":"x"}],"incidents":[]}`,
-			`{"person":{"person_id":"p"},"timeline":[],"incidents":[{"error":"x"}]}`, passport + `,"logins":false}`, passport + `,"network":[1]}`, passport + `,"error":"upstream unavailable"}`},
+			`{"person":{"person_id":"p"},"timeline":[],"incidents":[{"error":"x"}]}`, passport + `,"logins":false}`, passport + `,"logins":[{"error":"upstream unavailable"}]}`, passport + `,"network":[1]}`, passport + `,"error":"upstream unavailable"}`},
 		"submit_verdict": {`{"id":"x","incident_id":"INC-8","mode":"trial"}`, `{"id":"x","incident_id":7,"mode":"trial"}`, `{"id":{},"incident_id":"INC-7","mode":"trial"}`, `{"id":"x","mode":"trial"}`},
 	} {
 		for _, profileName := range []string{profileFull, profileTriage} {
-			if tool == "get_actor" && profileName == profileTriage {
-				continue // person_id — только псевдонимом: TestMalformedResolveIsError
-			}
 			for _, body := range bodies {
-				if out, isErr := sessionTo(t, answers(body), profileName).call(tool, everyTool[tool]); !isErr {
+				if out, isErr := callWith(t, profileName, tool, body, everyTool[tool]); !isErr {
 					t.Errorf("%s/%s: %s принято за ответ: %s", profileName, tool, body, strings.TrimPrefix(out, untrustedNotice))
 				}
 			}
@@ -114,7 +136,7 @@ func TestRealAnswersAreAccepted(t *testing.T) {
 		"trial_queue": {{`{"rule_id":"r-1","agent":"agent","instruction_version":"","queue":{"total":0,"done":0,"incidents":[]},"reports":[]}`, nil},
 			{`{"rule_id":"r-1","agent":"agent","instruction_version":"0123456789ab","queue":{"total":2,"done":1,"incidents":["INC-7"]},"reports":[{"missed":1}]}`, nil}},
 		"get_actor": {{minimalPassport, nil}, {actorBody, map[string]any{"person_id": "i.petrov"}},
-			{`{"person":{"person_id":"p","display":"","kind":"service","team":"","note":""},"aliases":[],"ambiguous":[],"range":{},"summary":{"events":0,"by_source_class":{},"nodes":[],"src_ips":[],"incidents":0},"sources":[],"logins":[],"hosts":[],"network":[],"apps":[],"changes":[],"incidents":[],"timeline":[],"limit":100,"missing":["таймлайн","инциденты"],"generated_at":"2026-10-24T10:00:01Z"}`, nil}},
+			{`{"person":{"person_id":"p","display":"","kind":"service","team":"","note":""},"aliases":[],"ambiguous":[],"range":{"key":"7d","from":"2026-10-17 10:00:00.000","to":"2026-10-24 10:00:00.000"},"summary":{"events":0,"by_source_class":{},"nodes":[],"src_ips":[],"incidents":0},"sources":[{"source":"","source_class":"","count":1}],"logins":[],"hosts":[],"network":[],"apps":[],"changes":[],"incidents":[],"timeline":[],"limit":100,"missing":["таймлайн","инциденты"],"generated_at":"2026-10-24T10:00:01Z"}`, nil}},
 		"submit_verdict": {{`{"id":"x","incident_id":"INC-7","mode":"trial"}`, nil}, {`{"id":"x","incident_id":"INC-7","mode":"trial","future":1}`, nil}},
 	} {
 		for _, c := range calls {
@@ -123,10 +145,7 @@ func TestRealAnswersAreAccepted(t *testing.T) {
 				args = everyTool[tool]
 			}
 			for _, profileName := range []string{profileFull, profileTriage} {
-				if tool == "get_actor" && profileName == profileTriage {
-					continue
-				}
-				if out, isErr := sessionTo(t, answers(c.body), profileName).call(tool, args); isErr {
+				if out, isErr := callWith(t, profileName, tool, c.body, args); isErr {
 					t.Errorf("%s/%s: отвергнут настоящий ответ %s: %s", profileName, tool, c.body, out)
 				}
 			}
@@ -139,6 +158,126 @@ func TestRealAnswersAreAccepted(t *testing.T) {
 	} {
 		if out, isErr := sessionTo(t, actorConsole(resolve, minimalPassport), profileFull).call("get_actor", map[string]any{"alias": alias}); isErr {
 			t.Errorf("отвергнут настоящий резолв %s: %s", resolve, out)
+		}
+	}
+}
+
+// Ошибка внутри любого вложенного объекта не превращается в пустой успех. Обход — по самим
+// формам: для каждого места, которое форма урезает, в полном ответе должен быть пример, и
+// подмена его на {"error":…} (и на скаляр) должна давать ошибку в обоих профилях.
+func TestErrorInAnyNestedObjectIsError(t *testing.T) {
+	const errorOnly = `{"error":"upstream unavailable"}`
+	for tool, tc := range map[string]struct {
+		body  string
+		shape redact.Shape
+		args  map[string]any
+	}{
+		"search_events":  {searchBody, searchShape("events"), nil},
+		"search_alerts":  {`{"rows":[{"time":"2026-08-14 04:01:38"}],"facets":[{"field":"agent","label":"","values":[{"value":"","count":1}]}]}`, searchShape("alerts"), nil},
+		"get_log":        {logBody, logShape, nil},
+		"list_incidents": {`{"rows":[{"incident_id":"INC-7","rule_id":"r-1"}]}`, incidentsShape, nil},
+		"get_incident":   {closedCard, cardShape, nil},
+		"sources_health": {`{"sources":[{"source":"a"}]}`, sourcesShape, nil},
+		"trial_queue":    {`{"rule_id":"r-1","instruction_version":"","queue":{"total":0,"done":0,"incidents":[]}}`, trialQueueShape, nil},
+		"get_actor":      {actorBody, actorShape, map[string]any{"person_id": "i.petrov"}},
+	} {
+		args := tc.args
+		if args == nil {
+			args = everyTool[tool]
+		}
+		try := func(place, body string, wantErr bool) {
+			for _, profileName := range []string{profileFull, profileTriage} {
+				if out, isErr := callWith(t, profileName, tool, body, args); isErr != wantErr {
+					t.Errorf("%s/%s, %s: isErr=%v %s", profileName, tool, place, isErr, strings.TrimPrefix(out, untrustedNotice))
+				}
+			}
+		}
+		try("без подмены", tc.body, false)
+		var doc any
+		if err := json.Unmarshal([]byte(tc.body), &doc); err != nil {
+			t.Fatal(err)
+		}
+		var walk func(node any, shape redact.Shape, path string)
+		walk = func(node any, shape redact.Shape, path string) {
+			parent, _ := node.(map[string]any)
+			for key, sub := range shape {
+				if sub == nil {
+					continue
+				}
+				place, old := path+"."+key, parent[key]
+				replaced := []any{json.RawMessage(errorOnly), false}
+				child := old
+				if list, ok := old.([]any); ok && len(list) > 0 {
+					child = list[0]
+					replaced = append(replaced, []any{json.RawMessage(errorOnly)}, append(append([]any{}, list...), json.RawMessage(errorOnly)))
+				}
+				if child == nil {
+					t.Errorf("%s%s: нет примера в полном ответе", tool, place)
+					continue
+				}
+				for _, v := range replaced {
+					parent[key] = v
+					b, err := json.Marshal(doc)
+					if err != nil {
+						t.Fatal(err)
+					}
+					shown, _ := json.Marshal(v)
+					try(place+" = "+string(shown[max(0, len(shown)-60):]), string(b), true)
+				}
+				parent[key] = old
+				walk(child, sub, place)
+			}
+		}
+		walk(doc, tc.shape, "")
+	}
+}
+
+// jsConsoleTrim — alias.trim() консоли: обрезка по определению ECMAScript, посимвольно.
+func jsConsoleTrim(s string) string {
+	return strings.TrimFunc(s, func(r rune) bool {
+		switch {
+		case r >= 0x09 && r <= 0x0d, r == 0x20, r == 0xa0, r == 0x1680, r >= 0x2000 && r <= 0x200a, r == 0x2028, r == 0x2029, r == 0x202f, r == 0x205f, r == 0x3000, r == 0xfeff:
+			return true
+		}
+		return false
+	})
+}
+
+// Консоль возвращает alias обрезанным по правилам JavaScript.
+func TestAliasIsTrimmedLikeConsole(t *testing.T) {
+	const spaces = "\t\n\v\f\r \u00a0\u1680\u2000\u2005\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+	for _, tc := range []struct {
+		sent, got string
+		ok        bool
+	}{
+		{"\ufeff \ufeffalice", "alice", true},
+		{"alice\ufeff \u3000\ufeff", "alice", true},
+		{spaces + "a b" + spaces, "a b", true},
+		{"\ufeff\u0085alice", "\u0085alice", true}, // U+0085 JavaScript не обрезает
+		{"\ufeff\u0085alice", "alice", false},
+		{"\u200balice", "alice", false},
+	} {
+		body, _ := json.Marshal(map[string]any{"alias": tc.got, "status": "unbound", "matches": []any{}})
+		if out, isErr := sessionTo(t, actorConsole(string(body), minimalPassport), profileFull).call("get_actor", map[string]any{"alias": tc.sent}); isErr == tc.ok {
+			t.Errorf("%q → %q: %s", tc.sent, tc.got, out)
+		}
+	}
+	// Триаж: имя с такими символами модель знает только псевдонимом.
+	for _, name := range []string{"\ufeff \ufeffalice", "\ufeffalice\ufeff \ufeff", "\ufeff\u0085alice"} {
+		s := sessionTo(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/incidents/INC-7":
+				_ = json.NewEncoder(w).Encode(map[string]any{"incident": map[string]any{"incident_id": "INC-7", "rule_id": "r-1", "actor_name": name}})
+			case "/api/v1/actors":
+				_ = json.NewEncoder(w).Encode(map[string]any{"alias": jsConsoleTrim(r.URL.Query().Get("alias")), "status": "resolved", "matches": []any{map[string]any{"person_id": "p"}}})
+			default:
+				_, _ = io.WriteString(w, minimalPassport)
+			}
+		}), profileTriage)
+		card, _ := s.call("get_incident", map[string]any{"id": "INC-7"})
+		subj := pseudonymInText.FindString(card)
+		if out, isErr := s.call("get_actor", map[string]any{"alias": subj}); subj == "" || isErr || strings.Contains(out, "alice") {
+			t.Errorf("%q, псевдоним %q: %s", name, subj, out)
 		}
 	}
 }

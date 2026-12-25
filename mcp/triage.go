@@ -66,7 +66,11 @@ var (
 	trialIncidentRow    = without(incidentRow, "status", "owner", "note", "updated_at", "similar")
 	trialCardShape      = redact.Shape{"incident": trialIncidentRow}
 	trialIncidentsShape = redact.Shape{"rows": trialIncidentRow, "total": redact.Leaf, "page": redact.Leaf, "pageSize": redact.Leaf}
-	trialActorShape     = func() redact.Shape {
+	trialQueueShape     = redact.Shape{
+		"rule_id": redact.Leaf, "agent": redact.Leaf, "instruction_version": redact.Leaf, "instruction_problem": redact.Leaf,
+		"queue": redact.Shape{"total": redact.Leaf, "done": redact.Leaf, "incidents": redact.Leaf},
+	}
+	trialActorShape = func() redact.Shape {
 		s := without(actorShape)
 		s["incidents"] = without(actorShape["incidents"], "status")
 		return s
@@ -436,9 +440,6 @@ func addTriageTools(server *mcp.Server, c *client, ps *profiles, o triageOptions
 				return p.toolError(err)
 			}
 			// reports не отдаются: по изменению сводки агент узнавал бы ответы людей.
-			return p.renderShaped(body, redact.Shape{
-				"rule_id": redact.Leaf, "agent": redact.Leaf, "instruction_version": redact.Leaf, "instruction_problem": redact.Leaf,
-				"queue": redact.Shape{"total": redact.Leaf, "done": redact.Leaf, "incidents": redact.Leaf},
-			}, false, true)
+			return p.renderShaped(body, trialQueueShape, false, true)
 		})
 }
