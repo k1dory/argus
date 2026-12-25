@@ -34,15 +34,23 @@ cat >"$tmp/bin/docker" <<'STUB'
 #!/bin/sh
 echo "docker $* APP_VERSION=${APP_VERSION:-}" >>"$LOG"
 # Барьер: пока есть файл hold (но не дольше 20 с), команда стоит на этом месте.
-hold() { if [ -e "$STATE/hold" ]; then : >"$STATE/held"; i=0; while [ -e "$STATE/hold" ] && [ $i -lt 200 ]; do /bin/sleep 0.1; i=$((i + 1)); done; fi; }
+hold() { if [ -e "$STATE/hold-$1" ]; then : >"$STATE/hold"; fi; if [ -e "$STATE/hold" ]; then : >"$STATE/held"; i=0; while [ -e "$STATE/hold" ] && [ $i -lt 200 ]; do /bin/sleep 0.1; i=$((i + 1)); done; fi; }
+# Том, как его видит docker: строка в volumes_labelled, метка установки и время создания.
+make_volume() { # имя [метка]
+  if cat "$STATE/volumes_labelled" "$STATE/volumes_other" 2>/dev/null | grep -qx "$1"; then return; fi
+  echo "$1" >>"$STATE/volumes_labelled"; echo "$2" >"$STATE/label-$1"; cp "$STATE/now" "$STATE/created-$1" 2>/dev/null
+}
 show() { [ ! -f "$STATE/$1" ] || cat "$STATE/$1"; }
 case "$*" in
   info) exit "${DOCKER_DOWN:-0}" ;;
-  "info --format {{.SystemTime}}") echo 2026-01-01T03:00:00.123456789+03:00 ;;
   "info --format"*) [ -z "${ID_EMPTY:-}" ] || exit 0; echo "$DOCKER_ID"; exit "${ID_FAIL:-0}" ;;
   "volume inspect "*)
+    if [ -e "$STATE/made" ]; then hold record; fi
     shift 4
-    for v; do echo "$v $(cat "$STATE/created-$v" 2>/dev/null || echo 2026-01-01T00:00:00Z)"; done ;;
+    for v; do echo "$v $(cat "$STATE/created-$v" 2>/dev/null || echo 2026-01-01T00:00:00Z) $(cat "$STATE/label-$v" 2>/dev/null)"; done ;;
+  "volume create "*)
+    id="$*"; id="${id#*argus.installation=}"; for v; do :; done
+    make_volume "$v" "${id%% *}"; : >"$STATE/made"; hold create ;;
   "ps -q "*) echo running ;;   # quickstart выпуска: демо уже запущено, порты не проверять
   "version "*) echo arm64 ;;
   "ps -aq "*) [ ! -s "$STATE/containers" ] || echo id1; exit "${PS_FAIL:-0}" ;;
@@ -59,10 +67,11 @@ case "$*" in
     cat <<JSON
 {"name": "$name", "volumes": {"clickhouse-data": {"name": "${name}_clickhouse-data"}, "web-auth": {"name": "$(cat "$STATE/web-auth" 2>/dev/null || echo "${name}_web-auth")"},
  "shipper-state": {"name": "${name}_shipper-state"}, "idle": {"name": "idle-data"},
- "new": {"name": "${name}_new"}, "data": {"name": "custom-data"}}, "services": {
+ "new": {"name": "${name}_new"}, "ext": {"name": "ext-data", "external": true},
+ "data": {"name": "custom-data", "driver": "local", "driver_opts": {"device": "/srv/a b"}, "labels": {"mine": "x y"}}}, "services": {
  "volume-init": {"restart": "no", "volumes": [{"type": "volume", "source": "shipper-state"}, {"type": "volume", "source": "new"}]},
  "app": {"volumes": [{"type": "bind", "source": "/etc"}, {"type": "volume", "source": "clickhouse-data"}, {"type": "volume", "source": "web-auth"},
-   {"type": "volume", "source": "new"}, {"type": "volume", "source": "data"}$([ ! -e "$STATE/wazuh" ] || echo ', {"type": "volume", "source": "shipper-state"}')]},
+   {"type": "volume", "source": "new"}, {"type": "volume", "source": "data"}, {"type": "volume", "source": "ext"}$([ ! -e "$STATE/wazuh" ] || echo ', {"type": "volume", "source": "shipper-state"}')]},
  "engine": {"ports": [{"host_ip": "127.0.0.1", "target": 8090, "published": "$P_ENGINE", "protocol": "tcp"}]},
  "collector": {"ports": [{"host_ip": "127.0.0.1", "target": 8088, "published": "$P_COLLECTOR", "protocol": "tcp"},
    {"target": 2055, "published": "$P_UDP", "protocol": "udp"}]},
@@ -74,10 +83,11 @@ JSON
   "compose port collector 8088") echo "127.0.0.1:$P_COLLECTOR" ;;
   "compose port web 3000") echo "127.0.0.1:$P_WEB" ;;
   "compose port caddy 8443") echo "0.0.0.0:$P_CADDY" ;;
-  "compose pull"*) hold; exit "${PULL_FAIL:-0}" ;;
+  "compose pull"*) hold pull; exit "${PULL_FAIL:-0}" ;;
   "compose up"*)
-    for v in ${UP_CREATES:-}; do echo "$v" >>"$STATE/volumes_labelled"; done
-    if [ -e "$STATE/hold-up" ]; then : >"$STATE/hold"; hold; fi
+    name="${COMPOSE_PROJECT_NAME:-$(basename "$PWD")}"
+    for v in clickhouse-data web-auth new shipper-state; do make_volume "${name}_$v"; done   # как compose: без нашей метки
+    hold up
     exit "${UP_FAIL:-0}" ;;
   *admin-password*) echo secret-pass ;;
 esac
@@ -155,6 +165,11 @@ t_demo() {
 }
 t_install() {
   fresh; run --host siem.example.org || fail "обычная установка не прошла"
+  # Тома создаём мы, с метками compose; внешние и неподключаемые — нет.
+  logged 'com.docker.compose.project=argus --label com.docker.compose.volume=web-auth argus_web-auth' "том web-auth создан не так"
+  logged 'volume create --label io.github.k1dory.argus.installation=' "том без метки установки"
+  logged '--driver local --opt device=/srv/a b --label mine=x y --label' "потеряны настройки тома"
+  not_logged 'compose.volume=ext' "создан внешний том"; not_logged 'compose.volume=idle' "создан лишний том"
   logged 'argus init --no-up' "нет init"
   logged 'compose pull --quiet APP_VERSION=1.2.3' "скачаны образы не той версии"
   logged 'compose up -d --no-build APP_VERSION=1.2.3' "образы не той версии"
@@ -168,6 +183,9 @@ t_install() {
   env_is 'ARGUS_IMAGE_PREFIX=registry.example/argus'
 }
 t_localhost_and_demo_dir() {
+  fresh; run || fail "установка не прошла"; cp "$work/argus/.env" "$STATE/before"
+  refused --demo || fail "демо встало поверх обычной установки"
+  cmp -s "$STATE/before" "$work/argus/.env" || fail ".env изменён"; not_logged 'volume create' "созданы тома"
   fresh; run || fail "обычная установка без --host не прошла"
   env_is 'CONSOLE_HOST=localhost'
   echo 'ARGUS_QUICKSTART=1' >>"$work/argus/.env"
@@ -274,7 +292,7 @@ t_volumes_with_env() {
   echo 2026-01-01T03:00:00+03:00 >"$STATE/created-argus_clickhouse-data"
   run || fail "то же время в другом поясе принято за другой том"
   # Подключён том, которого в отметке нет.
-  echo argus_new >>"$STATE/volumes_labelled"; refused || fail "незнакомый том не замечен"
+  rm "$STATE/label-argus_new"; refused || fail "незнакомый том не замечен"
   echo "dir False /elsewhere" >"$STATE/containers"
   refused --adopt || fail "--adopt отнимает контейнеры другого каталога"
 }
@@ -300,24 +318,52 @@ t_own_container_foreign_volume() {
   refused || fail "том docker compose run принят за свой"
   run --adopt || fail "--adopt не сработал"
 }
-# compose создал тома, а контейнеры — нет: диск полон или процесс убит.
+# Тома созданы, а контейнеры — нет: диск полон или процесс убит.
 t_up_interrupted() {
-  fresh; if UP_CREATES='argus_clickhouse-data argus_new' UP_FAIL=1 run; then fail "ошибка up не замечена"; fi
+  fresh; if UP_FAIL=1 run; then fail "ошибка up не замечена"; fi
+  grep -qx argus_new "$STATE/volumes_labelled" || fail "томов нет"
   run || fail "повтор после сорванного запуска отклонён"
-  echo argus_web-auth >>"$STATE/volumes_labelled"; refused || fail "чужой том принят после сорванного запуска"
+  rm "$STATE/label-argus_web-auth"; echo 2026-02-02T00:00:00Z >"$STATE/created-argus_web-auth"
+  refused || fail "чужой том принят после сорванного запуска"
   said 'volumes: argus_web-auth'; not_logged 'compose up' "контейнеры запущены"
-
-  fresh; : >"$STATE/hold-up"; echo other >"$STATE/volumes_other"
-  (cd "$work" && UP_CREATES='argus_clickhouse-data argus_new' exec bash -s <"$root/install.sh" >"$STATE/first.out" 2>&1) & pid=$!
+}
+# start_and_kill POINT — установка в $work убита (kill -9) в этой точке: create — создан первый том,
+# record — тома созданы, но не записаны, up — запускаются контейнеры.
+start_and_kill() {
+  : >"$STATE/hold-$1"
+  (cd "$work" && exec bash -s <"$root/install.sh" >"$STATE/first.out" 2>&1) & pid=$!
   wait_held; kill -9 "$pid"; wait "$pid" 2>/dev/null || true
-  rm "$STATE/hold-up" "$STATE/hold"; /bin/sleep 1
-  cp "$work/argus/.argus-install" "$STATE/mark"
-  # Том с тем же именем старше нашей записи — не тот, что мы создавали.
-  echo 2025-12-31T23:59:59Z >"$STATE/created-argus_new"
-  refused || fail "принят том, созданный раньше запуска"; said 'volumes: argus_new'
-  rm "$STATE/created-argus_new"; cp "$STATE/mark" "$work/argus/.argus-install"
-  run || fail "повтор после kill -9 отклонён"
-  if grep -q '^creating' "$work/argus/.argus-install"; then fail "незавершённая запись осталась"; fi
+  rm "$STATE/hold-$1" "$STATE/hold"; /bin/sleep 1; rm -f "$STATE/held" "$STATE/made"
+}
+# Установка A прервана, её тома удалены, в другом каталоге с тем же именем проекта поставлена B и
+# остановлена через docker compose down. Повтор в A не должен получить данные B — ни через месяц,
+# ни если часы Docker переведены назад.
+t_interrupted_then_other_installation() {
+  local point now top
+  for point in up create record; do
+    fresh; top="$work"; mkdir "$top/a" "$top/b"
+    work="$top/a"; start_and_kill "$point"
+    [ -s "$STATE/volumes_labelled" ] || fail "$point: томов нет"
+    run || fail "$point: повтор прерванной установки отклонён"
+    for now in 2026-02-01T00:00:00Z 2025-06-01T00:00:00Z 2026-01-01T00:00:00Z; do
+      rm -rf "$STATE" "$top/a/argus" "$top/b/argus"; mkdir "$STATE"
+      work="$top/a"; start_and_kill "$point"
+      rm -f "$STATE"/label-* "$STATE"/created-* "$STATE/volumes_labelled"; echo "$now" >"$STATE/now"
+      work="$top/b"; run || fail "$point: вторая установка не прошла"
+      work="$top/a"; refused || fail "$point, $now: повтор A принял тома B"
+      said 'argus_clickhouse-data'; not_logged 'compose up' "контейнеры запущены"
+      work="$top/b"; run || fail "$point: B не узнала свои тома"
+    done
+  done
+}
+# Том появился между проверкой и созданием: docker volume create отвечает успехом, но метка не наша.
+t_volume_appears_during_create() {
+  fresh; : >"$LOG"; : >"$STATE/hold-create"
+  (cd "$work" && exec bash -s <"$root/install.sh" >"$STATE/first.out" 2>&1) & pid=$!
+  wait_held; printf 'argus_new\nargus_web-auth\nargus_shipper-state\ncustom-data\n' >"$STATE/volumes_other"
+  rm "$STATE/hold-create" "$STATE/hold"
+  if wait "$pid"; then fail "принят том, созданный не нами"; fi
+  out="$(cat "$STATE/first.out")"; said 'could not create the volumes'; not_logged 'compose up' "контейнеры запущены"
 }
 # Контейнер volume-init завершён, docker container prune его убрал: том shipper-state ничем не подключён.
 t_one_shot_volume() {

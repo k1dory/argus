@@ -17,16 +17,17 @@ echo "docker $* APP_VERSION=${APP_VERSION:-}" >>"$LOG"
 case "$*" in
   "compose config --images") printf '%s\n' "reg/argus/engine:$APP_VERSION" "reg/argus/web:$APP_VERSION" clickhouse/x:1 ;;
   "ps -q "*) echo running ;;   # демо уже запущено — quickstart не проверяет порты
-  "info --format {{.SystemTime}}") echo 2026-01-01T00:00:00Z ;;
   "info --format"*) echo "$DOCKER_ID" ;;
   "ps -aq "*) if [ -s "$STATE/containers" ]; then echo id1; fi ;;
   "container inspect "*) cat "$STATE/containers" ;;
   "volume ls "*) cat "$STATE/volumes" 2>/dev/null || true ;;
   "volume inspect argus_"*) grep -qx "$3" "$STATE/volumes" 2>/dev/null ;;
-  "volume create "*) for v; do :; done; echo "$v" >>"$STATE/volumes" ;;
+  "volume create "*)
+    id="$*"; id="${id#*argus.installation=}"; for v; do :; done
+    if ! grep -qx "$v" "$STATE/volumes" 2>/dev/null; then echo "$v" >>"$STATE/volumes"; echo "${id%% *}" >"$STATE/label-$v"; fi ;;
   "volume inspect "*)
     shift 4
-    for v; do echo "$v $(cat "$STATE/created" 2>/dev/null || echo 2026-01-01T00:00:00Z)"; done ;;
+    for v; do echo "$v $(cat "$STATE/created" 2>/dev/null || echo 2026-01-01T00:00:00Z) $(cat "$STATE/label-$v" 2>/dev/null)"; done ;;
   *"config --format json")
     name="${COMPOSE_PROJECT_NAME:-argus}"
     [ ! -e "$STATE/name-by-version" ] || name="argus-${APP_VERSION:-$(sed -n 's/^APP_VERSION=//p' .env | tail -n 1)}"
@@ -39,7 +40,11 @@ case "$*" in
   "compose pull"*)
     if [ -e "$STATE/hold" ]; then : >"$STATE/held"; i=0; while [ -e "$STATE/hold" ] && [ $i -lt 200 ]; do sleep 0.1; i=$((i + 1)); done; fi
     exit "${PULL_FAIL:-0}" ;;
-  "compose up"*) for v in ${UP_CREATES:-}; do echo "$v" >>"$STATE/volumes"; done; exit "${UP_FAIL:-0}" ;;
+  "compose up"*)
+    for v in clickhouse-data clickhouse-backups web-auth shipper-state; do   # как compose: без нашей метки
+      grep -qx "argus_$v" "$STATE/volumes" 2>/dev/null || echo "argus_$v" >>"$STATE/volumes"
+    done
+    exit "${UP_FAIL:-0}" ;;
   "compose port "*) echo "127.0.0.1:$4" ;;
 esac
 STUB
@@ -175,13 +180,13 @@ t_foreign_installation() {
   argus upgrade v1.0.0-rc10 --yes --adopt || fail "--adopt не сработал"
   argus upgrade v1.0.0 --yes || fail "после обновления тома не узнаны"
   # restore.sh: тома новые, ClickHouse запущен отсюда; после claim установку узнают и без контейнеров.
-  echo 2026-03-03T00:00:00Z >"$STATE/created"
+  echo 2026-03-03T00:00:00Z >"$STATE/created"; rm "$STATE"/label-*
   argus claim || fail "claim без контейнеров"
   refused upgrade v1.0.0 --yes || fail "claim без контейнеров признал пересозданный том"
   printf '%s\n' "dir False $work" 'volume argus_clickhouse-data' >"$STATE/containers"; echo argus_web-auth >>"$STATE/volumes"
   argus claim || fail "claim не сработал"
   rm "$STATE/containers"; refused upgrade v1.0.0 --yes || fail "claim записал том, который не называли"; said argus_web-auth
-  argus claim argus_web-auth || fail "claim с именем тома не сработал"
+  argus claim argus_web-auth argus_clickhouse-backups argus_shipper-state || fail "claim с именем тома не сработал"
   refused claim other_volume || fail "claim принял том не из конфигурации"
   argus upgrade v1.0.0 --yes || fail "после восстановления установка не узнана"
 }
@@ -195,7 +200,7 @@ t_own_container_foreign_volume() {
 t_up_interrupted() {
   setup v1.0.0-rc9; echo argus_clickhouse-data >"$STATE/volumes"
   printf '%s\n' "dir False $work" 'volume argus_clickhouse-data' >"$STATE/containers"
-  if UP_CREATES=argus_web-auth UP_FAIL=1 argus upgrade v1.0.0-rc10 --yes; then fail "ошибка up не замечена"; fi
+  if UP_FAIL=1 argus upgrade v1.0.0-rc10 --yes; then fail "ошибка up не замечена"; fi
   argus upgrade v1.0.0-rc10 --yes || fail "повтор обновления отклонён"
 }
 # backup.sh → upgrade с выключенным Wazuh → docker compose down → Wazuh включён.
@@ -213,7 +218,25 @@ t_backup_then_upgrade() {
     argus init --no-up --with-wazuh || fail "init не прошёл"
     argus upgrade v1.0.0-rc10 --yes || fail "том shipper-state не узнан после включения Wazuh ($kind)"
   done; done
-  refused claim --create argus_shipper-state || fail "существующий том записан как созданный"; said 'already exists'
+  rm "$STATE/label-argus_web-auth"
+  refused claim --create argus_web-auth || fail "чужой том записан как созданный"; said 'exist and are not ours'
+}
+# argus init --with-wazuh на старой установке без отметки, контейнер volume-init убран: том
+# shipper-state признан до смены профиля и остаётся своим после неё.
+t_wazuh_enabled_directly() {
+  local how
+  for how in "" --no-up; do
+    setup v1.0.0-rc9; cp Makefile "$work/"; rm -f "$work/.argus-install"
+    printf 'argus_clickhouse-data\nargus_shipper-state\n' >"$STATE/volumes"
+    printf '%s\n' "dir False $work" 'volume argus_clickhouse-data' >"$STATE/containers"
+    argus init --with-wazuh $how || fail "init --with-wazuh $how отклонён"
+    env_is COMPOSE_PROFILES=wazuh
+    [ -n "$how" ] || logged 'compose up' "init ничего не запустил"
+    argus upgrade v1.0.0-rc10 --yes || fail "обновление после init --with-wazuh $how отклонено"
+  done
+  setup v1.0.0-rc9; cp Makefile "$work/"; rm -f "$work/.argus-install"
+  printf 'argus_shipper-state\n' >"$STATE/volumes"
+  refused init --with-wazuh || fail "чужой том принят"; said argus_shipper-state
 }
 # Имя проекта или тома зависит от версии: проверка до смены кода смотрела на другое.
 t_version_dependent_names() {

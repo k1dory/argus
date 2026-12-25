@@ -75,7 +75,8 @@ set_var() {
 
 # Итоговая конфигурация compose со всеми переопределениями: строки «project ИМЯ»,
 # «volume ИМЯ» — тома служб, которые запустит up (с учётом профилей), «port ПРОТОКОЛ АДРЕС ПОРТ»;
-# «once ИМЯ» — том, который подключают только разовые службы (restart: "no").
+# «once ИМЯ» — том, который подключают только разовые службы (restart: "no");
+# «spec ИМЯ JSON» — как создать том (внешний создаёт не ARGUS).
 # Чего ещё нет в .env (до init) — заглушки.
 compose_info() {
   local v vars=()
@@ -97,8 +98,11 @@ for s in c["services"].values():
             users.setdefault(v["source"], []).append(s.get("restart") == "no")
 for key, once in users.items():
     default = c["name"] + "_" + key
-    name = ((c.get("volumes") or {}).get(key) or {}).get("name") or default
+    spec = (c.get("volumes") or {}).get(key) or {}
+    name = spec.get("name") or default
     print("volume", name)
+    if not spec.get("external"):
+        print("spec", name, json.dumps(dict(spec, key=key)))
     if all(once) and name == default:
         print("once", name)
 for s in c["services"].values():
@@ -168,25 +172,20 @@ existing_volumes() {
   done | sort -u
 }
 
-# epochs — строки «ИМЯ ВРЕМЯ» → «volume ИМЯ СЕКУНДЫ».
-epochs() {
-  python3 -I -c '
-import datetime, re, sys
-for line in sys.stdin:
-    name, _, at = line.strip().partition(" ")
-    try:
-        at = int(datetime.datetime.fromisoformat(re.sub(r"\.\d+", "", at).replace("Z", "+00:00")).timestamp())
-    except ValueError:
-        pass
-    print("volume", name, at)'
-}
-
-# volume_ids — имена томов из stdin → «volume ИМЯ ВРЕМЯ_СОЗДАНИЯ»: пересозданный том — уже другой.
+# volume_ids — имена томов из stdin → «volume ИМЯ ВРЕМЯ_СОЗДАНИЯ [МЕТКА]»: пересозданный том — уже другой.
 volume_ids() {
   local v names=()
   while IFS= read -r v; do [ -z "$v" ] || names+=("$v"); done
   [ "${#names[@]}" -gt 0 ] || return 0
-  docker volume inspect --format '{{.Name}} {{.CreatedAt}}' "${names[@]}" </dev/null | epochs
+  docker volume inspect --format '{{.Name}} {{.CreatedAt}} {{index .Labels "'"$own_label"'"}}' "${names[@]}" </dev/null | python3 -I -c '
+import datetime, sys
+for line in sys.stdin:
+    name, at, *label = line.split()
+    try:
+        at = int(datetime.datetime.fromisoformat(at.replace("Z", "+00:00")).timestamp())
+    except ValueError:
+        pass
+    print("volume", name, at, *label)'
 }
 
 # marked DIR PROJECT LINE — есть ли строка в .argus-install этого проекта.
@@ -194,50 +193,61 @@ marked() {
   [ -r "$1/.argus-install" ] && grep -qxF -- "project $2" "$1/.argus-install" && grep -qxF -- "$3" "$1/.argus-install"
 }
 
-# remembered DIR PROJECT — из строк volume_ids в stdin оставить тома, которые .argus-install считает
-# своими: записанные «volume ИМЯ ВРЕМЯ» и начатые «creating ИМЯ ВРЕМЯ» — их не было, когда мы под
-# замком собирались их создать, и появились они не раньше.
+# remembered DIR PROJECT — из строк volume_ids в stdin оставить свои тома: записанные в .argus-install
+# (те же имя, время создания и метка) и созданные с меткой этой установки.
+own_label=io.github.k1dory.argus.installation
 remembered() {
   marked "$1" "$2" "project $2" || return 0
-  awk 'NR == FNR { if ($1 == "volume") known[$2 " " $3] = 1; if ($1 == "creating") since[$2] = $3; next }
-    ($2 " " $3) in known || (($2 in since) && $3 ~ /^[0-9]+$/ && $3 + 0 >= since[$2] + 0)' "$1/.argus-install" -
+  awk 'NR == FNR { known[$0] = 1; if ($1 == "installation") id = $2; next }
+    $0 in known || (id != "" && $4 == id)' "$1/.argus-install" -
 }
 
-# mark_owner PROJECT STARTED SINCE [VOLUME…] — записать в .argus-install названные тома; прежние верные
-# записи остаются. STARTED=1 — установка уже запускалась, и без её .env эти тома не открыть.
-# SINCE — время Docker: названных томов ещё нет, их сейчас создадут; пусто — отметить только готовые.
+# mark_owner PROJECT STARTED LINES — записать в .argus-install номер установки (случайный, один на
+# каталог) и тома LINES (строки volume_ids); прежние верные записи остаются. STARTED=1 — установка
+# уже запускалась, и без её .env эти тома не открыть.
 mark_owner() {
-  local label="$1" started="$2" since="$3" old="" found ids named tmp v
-  shift 3
-  if marked . "$label" "project $label"; then old="$(sed -nE 's/^(volume|creating) ([^ ]+) .*/\2/p' .argus-install)"; fi
+  local label="$1" started="$2" id="" old="" tmp
+  if [ -r .argus-install ]; then id="$(sed -n 's/^installation //p' .argus-install)"; fi
+  [ -n "$id" ] || id="$(python3 -I -c 'import secrets; print(secrets.token_hex(16))')" || return 1
+  if marked . "$label" "project $label"; then old="$(sed -nE 's/^volume ([^ ]+) .*/\1/p' .argus-install)"; fi
   if marked . "$label" started; then started=1; fi
   # shellcheck disable=SC2086  # имена томов без пробелов
-  found="$(existing_volumes "$@" $old)" && ids="$(volume_ids <<<"$found")" && tmp="$(mktemp .argus-install.XXXXXX)" || return 1
-  named="$(printf '%s\n' "$@")"
+  old="$(existing_volumes $old | volume_ids | remembered . "$label")" && tmp="$(mktemp .argus-install.XXXXXX)" || return 1
   if {
-    echo "project $label"
-    {
-      remembered . "$label" <<<"$ids"
-      while IFS= read -r v; do
-        if [ -n "$v" ] && grep -qxF -- "$(cut -d' ' -f2 <<<"$v")" <<<"$named"; then printf '%s\n' "$v"; fi
-      done <<<"$ids"
-    } | sort -u
-    if [ -n "$since" ]; then
-      for v in "$@"; do grep -qxF -- "$v" <<<"$found" || echo "creating $v $since"; done
-    fi
+    printf 'project %s\ninstallation %s\n' "$label" "$id"
+    printf '%s\n' "$old" "$3" | sed '/^$/d' | sort -u
     if [ "$started" = 1 ]; then echo started; fi
   } >"$tmp" && chmod 644 "$tmp" && mv -f "$tmp" .argus-install; then return 0; fi
   rm -f "$tmp"
   return 1
 }
 
-# docker_now — часы Docker: у виртуальной машины они свои, а время создания томов — по ним.
-docker_now() {
-  local at
-  at="$(docker info --format '{{.SystemTime}}' </dev/null)" || return 1
-  at="$(epochs <<<"now $at")"; at="${at##* }"
-  case "$at" in ""|*[!0-9]*) return 1 ;; esac
-  printf '%s' "$at"
+# create_volumes VOLUME… — создать тома, как их создал бы compose, но с меткой этой установки: по ней
+# том узнаётся, даже если нас убили сразу после создания. Docker на готовый том отвечает успехом,
+# поэтому метка сверяется: том, появившийся между проверкой и созданием, — не наш. Строки созданных
+# томов добавляются в accepted.
+create_volumes() {
+  local id ids
+  [ $# -gt 0 ] || return 0
+  id="$(sed -n 's/^installation //p' .argus-install)"
+  sed -n 's/^spec [^ ]* //p' <<<"$info" | python3 -I -c '
+import json, subprocess, sys
+project, label, names = sys.argv[1], sys.argv[2], sys.argv[3:]
+for spec in map(json.loads, sys.stdin):
+    name = spec.get("name") or project + "_" + spec["key"]
+    if name not in names:
+        continue
+    labels = dict(spec.get("labels") or {}, **{"com.docker.compose.project": project, "com.docker.compose.volume": spec["key"]})
+    cmd = ["docker", "volume", "create", "--label", label]
+    if spec.get("driver"):
+        cmd += ["--driver", spec["driver"]]
+    for flag, values in ("--opt", spec.get("driver_opts") or {}), ("--label", labels):
+        for k, v in values.items():
+            cmd += [flag, "%s=%s" % (k, v)]
+    if subprocess.run(cmd + [name], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL).returncode:
+        sys.exit(1)' "$project" "$own_label=$id" "$@" || return 1
+  ids="$(printf '%s\n' "$@" | volume_ids)" && awk -v id="$id" '$4 != id { exit 1 }' <<<"$ids" || return 1
+  accepted="$accepted"$'\n'"$ids"
 }
 
 # scan_containers DIR PROJECT — контейнеры проекта: есть чужие — отказ, для своих own=1 и список
@@ -282,10 +292,12 @@ scan_containers() {
 # существующий том конфигурации — его: подключён к контейнеру из этого каталога, записан в
 # .argus-install или подтверждён ключом --adopt ($adopt). Здесь ничего не удаляется.
 # Том разовой службы: её контейнер завершён, и docker container prune его убирает. Есть другие свои
-# контейнеры и все остальные тома свои — свой и он.
+# контейнеры и все остальные тома свои — свой и он. Признанные тома — в accepted (строки volume_ids).
+accepted=""
 check_owner() {
   local target="$1" label="$2" found labelled="" ids known line name foreign="" other="" once=""
   shift 2
+  accepted=""
   scan_containers "$target" "$label"
   found="$(existing_volumes "$@")" || docker_unclear
   if [ ! -f "$target/.env" ]; then
@@ -296,12 +308,13 @@ check_owner() {
   ids="$(volume_ids <<<"$found")" || docker_unclear
   known="$(remembered "$target" "$label" <<<"$ids")" || docker_unclear
   while IFS= read -r line; do
-    name="${line#volume }"; name="${name% *}"
+    name="${line#volume }"; name="${name%% *}"
     if grep -qxF -- "$name" <<<"$mounted" || grep -qxF -- "$line" <<<"$known"; then continue; fi
     if [ "$own" = 1 ] && grep -qxF -- "once $name" <<<"${info:-}"; then once="$once$name "; continue; fi
     foreign="$foreign$name "
     grep -qxF -- "$name" <<<"$labelled" || other="$other$name "
   done <<<"$ids"
+  accepted="$ids"
   [ -z "$foreign" ] || foreign="$foreign$once"
   # Том без метки этого проекта — не остаток прежней установки, а чужой: об этом сообщение ниже.
   if [ ! -f "$target/.env" ] && [ -z "$other" ]; then
@@ -336,11 +349,11 @@ but nothing shows that they belong to the installation in $target. No containers
 # каждый уже существующий том итоговой конфигурации — наши.
 # start_stack КОМАНДА… — единственное место, где установка, демо и обновление запускают контейнеры:
 # читает конфигурацию с тем же окружением, что получит КОМАНДА, проверяет и сразу запускает.
-# Compose создаёт тома раньше контейнеров: запуск может сорваться между ними. Поэтому до запуска в
-# .argus-install записано, каких томов ещё нет, — после отказа или kill -9 они узнаются как свои.
+# Недостающие тома создаём сами: запуск может сорваться между томами и контейнерами, а том с нашей
+# меткой при повторе узнаётся.
 on_start=:
 start_stack() {
-  local now rc=0
+  local v missing=()
   read_compose
   case " $locked " in
     *" $project "*) ;;
@@ -348,22 +361,49 @@ start_stack() {
       "the final project name is \"$project\", but a different one was checked:$locked. The name must not depend on the version or settings. No containers were touched" ;;
   esac
   check_owner "$(pwd -P)" "$project" ${volumes[@]+"${volumes[@]}"}
-  now="$(docker_now)" || docker_unclear
-  mark_owner "$project" 1 "$now" ${volumes[@]+"${volumes[@]}"} ||
-    die "не удалось записать $PWD/.argus-install. Контейнеры не тронуты" "could not write $PWD/.argus-install. No containers were touched"
+  remember
+  for v in ${volumes[@]+"${volumes[@]}"}; do
+    case $'\n'"$accepted" in *$'\n'"volume $v "*) continue ;; esac
+    case $'\n'"$info" in *$'\n'"spec $v "*) missing+=("$v") ;; esac
+  done
+  create_volumes ${missing[@]+"${missing[@]}"} ||
+    die "не удалось создать тома: ${missing[*]}. Контейнеры не тронуты" "could not create the volumes: ${missing[*]}. No containers were touched"
+  remember
   "$on_start"
-  "$@" </dev/null || rc=$?
-  mark_owner "$project" 1 "" ${volumes[@]+"${volumes[@]}"} || true   # не вышло — останутся записи «creating»
-  return "$rc"
+  "$@" </dev/null
 }
 
-# lock_project — прочитать конфигурацию, взять замок её проекта и проверить владельца.
+# remember — записать признанные тома. Пока .env нет, установка не запускалась.
+remember() {
+  local started=0
+  if [ -f .env ]; then started=1; fi
+  mark_owner "$project" "$started" "$accepted" ||
+    die "не удалось записать $PWD/.argus-install. Контейнеры не тронуты" "could not write $PWD/.argus-install. No containers were touched"
+}
+
+# lock_project — прочитать конфигурацию, взять замок её проекта, проверить владельца и
+# записать признанные тома: дальше меняются .env и версия, и прежнее доказательство может пропасть.
 lock_project() {
   read_compose
   take_lock "$project"
   read_compose   # под замком: до него .env и код мог менять другой процесс
   take_lock "$project"
   check_owner "$(pwd -P)" "$project" ${volumes[@]+"${volumes[@]}"}
+  remember
+}
+
+# demo_env — отметить каталог как демо, до секретов и томов: прерванный первый запуск можно повторить.
+demo_env() {
+  if [ ! -f .env ]; then
+    (umask 077; cp .env.example .env)
+    set_var ARGUS_LANG "$lang"
+    if [ "$lang" = en ] && [ -f fixtures/demo/cmdb.en.yml ]; then
+      set_var ARGUS_CMDB_FILE ./fixtures/demo/cmdb.en.yml
+      set_var ARGUS_IDENTITIES_FILE ./fixtures/demo/identities.en.yml
+    fi
+  fi
+  set_var ARGUS_QUICKSTART 1
+  set_var COMPOSE_PROJECT_NAME argus-demo
 }
 
 # not_ready — через пробел сервисы, которые не отвечают на своём опубликованном порту.
@@ -638,7 +678,7 @@ Database migrations cannot be undone: going back to the previous version needs t
 case "${1:-}" in
   init)
     shift
-    analyst=""; up=1; wazuh=""; adopt=0
+    analyst=""; up=1; wazuh=""; adopt=0; lang="$(install_lang)"
     while [ $# -gt 0 ]; do
       case "$1" in
         --analyst) analyst="$2"; shift 2 ;;
@@ -652,7 +692,6 @@ case "${1:-}" in
     done
     if [ "$up" = 1 ]; then
       # До .env: чужие контейнеры или тома — отказ. Версия — как в make up.
-      lang="$(install_lang)"
       APP_VERSION="$(cat VERSION)"; export APP_VERSION
       lock_project
     fi
@@ -688,6 +727,8 @@ case "${1:-}" in
     if [ -z "$wazuh" ]; then
       echo "init: настройки модуля Wazuh в .env не изменены (--with-wazuh / --without-wazuh — включить или выключить)"
     elif [ "$wazuh" = 1 ]; then
+      # С модулем том shipper-state нужен уже постоянной службе: записать его владельца до смены профиля.
+      if [ "$up" = 0 ] && [ "$fresh" = 0 ] && [ "$(env_get ARGUS_INTEGRATION_WAZUH)" != 1 ]; then (lock_project) 2>/dev/null || true; fi
       set_var ARGUS_INTEGRATION_WAZUH 1
       set_var COMPOSE_PROFILES "$(profiles_with wazuh)"
       # Пароль API менеджера Wazuh сгенерировать нельзя (он задаётся на менеджере),
@@ -742,17 +783,7 @@ case "${1:-}" in
       done
       [ -z "$busy" ] || { say "quickstart: заняты порты:$busy — освободите их (возможно, ARGUS уже запущен)" "quickstart: ports in use:$busy. Free them first (is ARGUS already running?)" >&2; exit 1; }
     fi
-    # Отметка — до секретов: прерванный первый запуск можно повторить.
-    if [ ! -f .env ]; then
-      (umask 077; cp .env.example .env)
-      set_var ARGUS_LANG "$lang"
-      if [ "$lang" = en ]; then
-        set_var ARGUS_CMDB_FILE ./fixtures/demo/cmdb.en.yml
-        set_var ARGUS_IDENTITIES_FILE ./fixtures/demo/identities.en.yml
-      fi
-    fi
-    set_var ARGUS_QUICKSTART 1
-    set_var COMPOSE_PROJECT_NAME argus-demo
+    demo_env
     "$ROOT/scripts/argus" init --no-up --without-wazuh >/dev/null
     set_var CONSOLE_HOST localhost
     grep -qE '^ARGUS_IMAGE_PREFIX=.' .env || set_var ARGUS_IMAGE_PREFIX ghcr.io/k1dory/argus
@@ -902,7 +933,7 @@ PY
     # названные тома (их только что создали или заполнили; --create — создать недостающие) и тома
     # контейнеров, запущенных отсюда.
     shift
-    lang="$(install_lang)"; create=0; now=""
+    lang="$(install_lang)"; create=0
     if [ "${1:-}" = --create ]; then create=1; shift; fi
     read_compose --profile '*'   # том может понадобиться позже, с другим профилем
     take_lock "$project"
@@ -911,16 +942,12 @@ PY
       case " ${volumes[*]-} " in *" $v "*) ;; *) die "тома $v нет в конфигурации" "the volume $v is not in the configuration" ;; esac
     done
     if [ "$create" = 1 ]; then
-      now="$(docker_now)" || docker_unclear
-      found="$(existing_volumes "$@")" || docker_unclear
-      for v in "$@"; do
-        if grep -qxF -- "$v" <<<"$found"; then die "том $v уже есть" "the volume $v already exists"; fi
-      done
-      mark_owner "$project" "$own" "$now" "$@"
-      for v in "$@"; do docker volume create "$v" >/dev/null </dev/null; done
+      mark_owner "$project" "$own" ""
+      create_volumes "$@" || die "тома не созданы или уже есть и не наши: $*" "the volumes were not created, or exist and are not ours: $*"
     fi
     while IFS= read -r v; do [ -z "$v" ] || set -- "$@" "$v"; done <<<"$mounted"
-    mark_owner "$project" "$own" "" "$@"
+    found="$(existing_volumes "$@")" && ids="$(volume_ids <<<"$found")" || docker_unclear
+    mark_owner "$project" "$own" "$ids"
     ;;
   status)
     # ClickHouse наружу не публикуется (сеть data — internal): его состояние — из compose ps.

@@ -118,7 +118,6 @@ no_copy "после восстановления"
 MARK="$(sed -nE 's/^volume ([^ ]+) [0-9]+$/\1/p' .argus-install | sort)" || fail "нет .argus-install"
 WANT="$(printf "${COMPOSE_PROJECT_NAME}_%s\n" clickhouse-backups clickhouse-data collector-state shipper-state web-auth)"
 [ "$MARK" = "$WANT" ] || fail "в .argus-install не те тома: $(cat .argus-install)"
-if grep -q '^creating' .argus-install; then fail "в .argus-install осталась незавершённая запись"; fi
 echo "PASS тома записаны в .argus-install"
 [ "$(mode "$ZIP")" = 600 ] || fail "restore.sh изменил права архива: $(mode "$ZIP")"
 echo "PASS данные совпали: таблиц $(grep -Ec '[[:space:]][0-9]+[[:space:]][0-9]+$' <<<"$after"), событий 20000; тома на месте"
