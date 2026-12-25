@@ -3,15 +3,21 @@ import contextlib
 import copy
 import io
 import json
+import os
+import pty
 import re
 import shlex
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
 from html.parser import HTMLParser
 from pathlib import Path
 
+import blind
 import render
+from fake_argus import FakeArgus
 
 HERE = Path(__file__).parent
 EXAMPLE = json.loads(re.search(r"```json\n(.*?)```", (HERE / "SKILL.md").read_text(encoding="utf-8"), re.S)[1])
@@ -101,8 +107,6 @@ class Render(unittest.TestCase):
         self.assertIn("with a zone", broken(lambda d: d["steps"][0].update(ts="2026-12-24T09:17:20")))
         self.assertIn("unknown field", broken(lambda d: d.update(extra=1)))
         self.assertIn("required field", broken(lambda d: d.pop("missing")))
-        self.assertIn("verdict_hidden", broken(lambda d: d.pop("verdict_hidden")))
-        self.assertIn("verdict_hidden", broken(lambda d: d.update(verdict_hidden="false")))
         self.assertIn("at most 90", broken(lambda d: d["steps"][0].update(title="x" * 91)))
         self.assertIn("up to 12", broken(lambda d: d.update(entities=d["entities"] * 7)))
         self.assertIn("duplicate", broken(lambda d: d["entities"].append(d["entities"][0])))
@@ -141,12 +145,15 @@ class Files(unittest.TestCase):
         self.dir = Path(tmp.name) / "it's here"
         self.dir.mkdir()
         self.src = self.dir / "report.json"
+        self.argus = FakeArgus()
+        self.addCleanup(self.argus.stop)
+        self.config = self.argus.config(Path(tmp.name) / "mcp.json")
 
     def run_main(self, *args, **change):
         if change:
             self.src.write_text(json.dumps(dict(EXAMPLE, **change)), encoding="utf-8")
         with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
-            code = render.main(["render.py", *args, str(self.src)])
+            code = render.main(["render.py", "--mcp-config", str(self.config), *args, str(self.src)])
         self.output = out.getvalue() + err.getvalue()
         return code
 
@@ -154,16 +161,78 @@ class Files(unittest.TestCase):
         return sorted(x.name for x in self.dir.iterdir())
 
     def test_blind_review_waits_for_the_human(self):
-        self.assertEqual(self.run_main(verdict_hidden=True), 3)
+        self.argus.hidden = {"INC-3"}  # one of the two
+        self.assertEqual(self.run_main(title="Secret title"), 3)
         self.assertEqual(self.names(), ["STATUS.txt", "report.json"])
         status = (self.dir / "STATUS.txt").read_text()
-        self.assertIn("Waiting for the human decision", status)
-        for secret in ("true_positive", "Threat", EXAMPLE["title"], EXAMPLE["summary"]):
+        self.assertIn("INC-3 is in blind review", status)
+        for secret in ("true_positive", "Threat", "Secret title", EXAMPLE["summary"]):
             self.assertNotIn(secret, self.output + status)
-        command = shlex.split(next(x for x in status.splitlines() if "--after-decision" in x))
+        command = shlex.split(next(x for x in status.splitlines() if "render.py" in x))
         with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(render.main(command[1:]), 3)  # the later command asks again
+            self.argus.hidden = set()
             self.assertEqual(render.main(command[1:]), 0)
         self.assertEqual(self.names(), ["incident.html", "postmortem.md", "report.json"])
+        self.assertEqual(self.argus.asked[-2:], ["INC-2", "INC-3"])
+
+    def test_no_certain_answer_means_waiting(self):
+        def closed():
+            self.argus.config(self.config)
+            self.config.write_text(self.config.read_text().replace(str(self.argus.server_address[1]), "1"))
+        cases = {
+            "no configuration": lambda: self.config.unlink(), "stdio": lambda: self.config.write_text('{"mcpServers": {"argus": {"command": "x"}}}'),
+            "junk": lambda: self.config.write_text("["), "no variable": lambda: self.config.write_text(self.config.read_text().replace(":-t0ken", "")),
+            "nobody listens": closed, "unauthorized": lambda: self.config.write_text(self.config.read_text().replace("t0ken", "other")),
+            "redirect": lambda: setattr(self.argus, "status", 307), "error": lambda: setattr(self.argus, "status", 500),
+            "unknown incident": lambda: self.argus.missing.add("INC-3"), "not an MCP answer": lambda: setattr(self.argus, "raw", b"data: <html>\n\n"),
+            "no answer": lambda: setattr(self.argus, "raw", b": ping\n\n"), "another card": lambda: self.argus.card.update(incident={"incident_id": "INC-9", "status": "new"}),
+            "no card": lambda: self.argus.card.update(incident=None), "strange flag": lambda: self.argus.card.update(verdict_hidden="no"),
+            "null flag": lambda: self.argus.card.update(verdict_hidden=None),
+            # rc47: the triage profile drops the flag, so its absence proves nothing. A trial run drops it as well.
+            "old server": lambda: self.argus.tools.remove("get_instruction"), "trial server": lambda: self.argus.tools.append("trial_queue"),
+        }
+        for name, spoil in cases.items():
+            with self.subTest(name):
+                self.argus.config(self.config)
+                self.argus.status = self.argus.raw = None
+                self.argus.missing, self.argus.card, self.argus.tools = set(), {}, ["get_instruction", "get_incident"]
+                self.assertEqual(self.run_main(title="x"), 0)
+                spoil()
+                self.assertEqual(self.run_main(), 3)
+                self.assertFalse((self.dir / "incident.html").exists())
+                self.assertIn("cannot make sure", (self.dir / "STATUS.txt").read_text())
+
+    def test_plain_json_answers(self):
+        self.argus.sse = False
+        self.assertEqual(self.run_main(title="x"), 0)
+        self.argus.hidden = {"INC-2"}
+        self.assertEqual(self.run_main(), 3)
+
+    def test_slow_and_endless_answers(self):
+        for change in ({"SECONDS": 0}, {"MAX_ANSWER": 100}):
+            for sse in (True, False):
+                self.argus.sse = sse
+                with mock.patch.multiple(blind, **change):
+                    self.assertEqual(self.run_main(title="x"), 3)
+
+    def test_report_about_another_incident(self):
+        self.assertEqual(self.run_main("--incident", "INC-7", title="x"), 1)
+        self.assertEqual((self.names(), self.argus.asked), (["report.json"], []))
+
+    def test_without_server_only_a_person_in_a_terminal(self):
+        self.src.write_text(json.dumps(EXAMPLE), encoding="utf-8")
+        argv = [sys.executable, "-B", str(HERE / "render.py"), "--without-server", str(self.src)]
+        r = subprocess.run(argv, input=b"yes\n", stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.assertEqual((r.returncode, self.names()), (2, ["report.json"]))
+        for word, code in (("no", 2), ("yes", 0)):
+            ours, theirs = pty.openpty()
+            p = subprocess.Popen(argv, stdin=theirs, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            os.write(ours, word.encode() + b"\n")
+            self.assertEqual(p.wait(20), code)
+            os.close(ours)
+            os.close(theirs)
+        self.assertEqual((self.argus.asked, "incident.html" in self.names()), ([], True))
 
     def test_rejected_rerun_does_not_leave_the_old_report(self):
         self.assertEqual(self.run_main(title="First run"), 0)
@@ -180,13 +249,13 @@ class Files(unittest.TestCase):
                 raise OSError("no space")
             real(path, body)
         with mock.patch.object(render, "write", full_disk):
-            self.assertEqual(self.run_main(title="x"), 1)
+            self.assertEqual(self.run_main(title="x"), 4)
         self.assertEqual((calls, self.names()), (["incident.html", "postmortem.md"], ["report.json"]))
 
     def test_missing_source_changes_nothing(self):
         self.assertEqual(self.run_main(title="x"), 0)
         self.src.unlink()
-        self.assertEqual(self.run_main(), 1)
+        self.assertEqual(self.run_main(), 4)
         self.assertEqual(self.names(), ["incident.html", "postmortem.md"])
 
     def test_huge_and_deep_files(self):

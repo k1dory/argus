@@ -44,7 +44,6 @@ no shell, the webhook receiver started you: write exactly `report.json` in the c
   "title": "Stolen VPN session led to a memory dump on WKS-2214",
   "severity": "critical",
   "agent": "claude-code",
-  "verdict_hidden": false,
   "verdict": {"decision": "true_positive", "confidence": "high"},
   "detected_at": "2026-12-24T09:27:05Z",
   "summary": "Two or three sentences for someone who will read nothing else.",
@@ -73,9 +72,6 @@ no shell, the webhook receiver started you: write exactly `report.json` in the c
 
 - `severity`: critical, high, medium, low. `decision`: true_positive, benign_true_positive,
   false_positive, undetermined. `confidence`: high, medium, low.
-- `verdict_hidden`: copy it from the incident card (`get_incident`); `false` if the card has no such
-  field. With several incidents, `true` if any card has it. `true` means a blind review: the report is
-  not built until a person decides.
 - `role`: attacker, pivot, account, target, other. Up to 12 entities, listed in the order the
   attack reached them: they become the columns of the diagram.
 - `kind`: contain, fix, prevent, detect. Optional in an action: `owner`, `due`, `done`.
@@ -116,9 +112,11 @@ It writes `incident.html` and `postmortem.md` beside the JSON; earlier ones move
 rejects the file, it lists every problem: fix the JSON, never the output. Before you answer, compare
 each step's time, host and numbers with the tool answers once more.
 
-If it says that it is waiting for the human decision, the incident is in blind review. Tell the user
-only that, and that `STATUS.txt` holds the command to run after the incident is closed. Do not state
-your conclusion, and do not run that command yourself.
+Before building, the script asks ARGUS about every incident of the report; the address of argus-mcp is in
+`~/argus-agent/mcp.json` (`--mcp-config` for another file). If it says that the report is not built, tell
+the user why and that `STATUS.txt` holds the command for later. If an incident is in blind review
+(`verdict_hidden: true` in its card), do not state your conclusion: a person must decide first.
+`--without-server` is for a person in a terminal; never run it yourself or work around it.
 
 Otherwise tell the user the conclusion, what is not proven, and where the files are. Mention that:
 

@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
 """report.json → incident.html (отчёт об атаке) и postmortem.md.
 
-    python3 render.py [--after-decision] report.json [каталог]
+    python3 render.py [--mcp-config mcp.json] report.json [каталог]
+    python3 render.py --without-server report.json [каталог]
 
-Пока инцидент в слепом разборе (verdict_hidden), отчёт не собирается: рядом остаётся STATUS.txt.
-Человек ответил — запустите с --after-decision. Коды выхода: 0 — готово, 1 — report.json
-отклонён, 2 — неверный вызов, 3 — ждём ответа человека.
+Перед сборкой спрашивает у ARGUS каждый инцидент отчёта: пока идёт слепой разбор или ответа нет,
+отчёт не собирается, рядом остаётся STATUS.txt с командой на потом. --without-server — для человека
+в терминале, у которого нет доступа к argus-mcp: он сам подтверждает, что инциденты закрыты.
+Коды выхода: 0 — готово, 1 — report.json отклонён, 2 — неверный вызов, 3 — ждём, 4 — ошибка диска.
 
 Только стандартная библиотека. Значения из журналов пишет в том числе атакующий,
 поэтому любая строка экранируется здесь, а не там, где отчёт составляли.
 """
+import argparse
+import contextlib
 import html
 import json
 import os
@@ -19,6 +23,8 @@ import sys
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
+
+import blind
 
 VERDICTS = {"true_positive": ("Угроза", "Threat", "err"),
             "benign_true_positive": ("Разрешённая активность", "Authorised activity", "ok"),
@@ -139,7 +145,7 @@ def clean(s):
 def load(raw):
     c = Check()
     d = c.obj("report", raw,
-              ("lang", "incidents", "title", "severity", "agent", "verdict_hidden", "verdict", "summary", "entities", "steps",
+              ("lang", "incidents", "title", "severity", "agent", "verdict", "summary", "entities", "steps",
                "checks", "missing", "root_cause", "actions"),
               ("impact", "detected_at", "detection"))
     g = d.get
@@ -147,13 +153,9 @@ def load(raw):
          "title": c.text("title", g("title"), 200), "agent": c.text("agent", g("agent"), 64),
          "severity": c.enum("severity", g("severity"), SEVERITY),
          "summary": c.text("summary", g("summary")), "impact": c.text("impact", g("impact", ""), empty=True)}
-    # Обязательное: забытая пометка слепого разбора не должна открыть вывод.
-    r["hidden"] = g("verdict_hidden")
-    if not isinstance(r["hidden"], bool):
-        c.bad("verdict_hidden", "true or false, as in the incident card (false if the card has no such field)")
     r["incidents"] = [c.text(f"incidents[{i}]", x, 32) for i, x in enumerate(c.list("incidents", g("incidents"), 20))]
     for x in r["incidents"]:
-        if not re.fullmatch(r"INC-[0-9]+", x):
+        if not re.fullmatch(r"INC-[0-9]{1,12}", x):
             c.bad("incidents", "expected numbers like INC-12")
     if not r["incidents"]:
         c.bad("incidents", "at least one number is required")
@@ -473,6 +475,8 @@ def write(path, body):
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(body)
+            f.flush()
+            os.fsync(f.fileno())
         os.replace(tmp, path)
     except BaseException:
         os.unlink(tmp)
@@ -512,21 +516,36 @@ def parse(raw):
         raise Bad("report: nested too deeply") from None
 
 
-def later(src, out):
-    """Команда, которой человек соберёт отчёт после своего ответа."""
-    return " ".join(shlex.quote(str(x)) for x in ("python3", Path(__file__).resolve(), "--after-decision", Path(src).resolve(), out.resolve()))
+def later(src, out, config, incident):
+    """Команда, которой человек соберёт отчёт позже. Проверку она повторяет."""
+    words = ["python3", Path(__file__).resolve(), "--mcp-config", Path(config).expanduser().resolve()]
+    words += ["--incident", incident] if incident else []
+    return " ".join(shlex.quote(str(x)) for x in (*words, Path(src).resolve(), Path(out).resolve()))
+
+
+def set_waiting(src, out, config, incident, why):
+    set_status(out, f"The report is not built: {why}.\n"
+                    f"{Path(src).name} holds the agent's answer, do not open it before the incident is closed.\n"
+                    f"Then run (ARGUS_MCP_TOKEN must be set):\n\n    {later(src, out, config, incident)}")
+
+
+def confirmed(incidents):
+    """Подтвердить может человек в терминале. У агента и у скрипта терминала нет."""
+    if not sys.stdin.isatty():
+        print("--without-server: run it yourself in a terminal", file=sys.stderr)
+        return False
+    return input(f"Are {', '.join(incidents)} closed in ARGUS, or not in blind review? Type yes: ").strip() == "yes"
 
 
 def main(argv):
-    args = argv[1:]
-    decided = "--after-decision" in args
-    if decided:
-        args.remove("--after-decision")
-    if len(args) not in (1, 2) or args[0].startswith("-"):
-        print(__doc__, file=sys.stderr)
-        return 2
-    src = Path(args[0])
-    out = Path(args[1]) if len(args) == 2 else src.parent
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, allow_abbrev=False)
+    p.add_argument("--mcp-config", default=str(blind.DEFAULT_CONFIG), metavar="FILE")
+    p.add_argument("--incident", help="an incident that the report must be about")
+    p.add_argument("--without-server", action="store_true")
+    p.add_argument("report", type=Path)
+    p.add_argument("out", type=Path, nargs="?")
+    a = p.parse_args(argv[1:])
+    src, out = a.report, a.out or a.report.parent
     try:
         with open(src, "rb") as f:
             raw = f.read(MAX_REPORT + 1)
@@ -534,23 +553,35 @@ def main(argv):
         retire(out)
     except OSError as err:
         print(f"report not built: {err}", file=sys.stderr)
-        return 1
+        return 4
     try:
         r = parse(raw)
-        if r["hidden"] and not decided:
-            set_status(out, "Waiting for the human decision: the incident is in blind review.\n"
-                            f"{src.name} holds the agent's answer, do not open it before the incident is closed.\n"
-                            f"Then build the report:\n\n    {later(src, out)}")
-            print(f"waiting for the human decision, see {out / 'STATUS.txt'}")
+        if a.incident and a.incident not in r["incidents"]:
+            raise Bad(f"incidents: {a.incident} is missing")
+    except (ValueError, Bad) as err:
+        print(f"report.json rejected:\n{err}", file=sys.stderr)
+        return 1
+    ids = list(dict.fromkeys(r["incidents"]))
+    if a.without_server:
+        if not confirmed(ids):
+            return 2
+        why = None
+    else:
+        why = blind.why_wait(ids, a.mcp_config)
+    try:
+        if why:
+            set_waiting(src, out, a.mcp_config, a.incident, why)
+            print(f"report not built: {why}. See {out / 'STATUS.txt'}")
             return 3
         docs = (to_html(r).encode("utf-8"), to_md(r).encode("utf-8"))
         for name, body in zip(DOCS, docs):
             write(out / name, body)
         (out / "STATUS.txt").unlink(missing_ok=True)
-    except (OSError, ValueError, Bad) as err:
-        discard(out)
-        print(f"report.json rejected:\n{err}", file=sys.stderr)
-        return 1
+    except OSError as err:
+        print(f"report not built: {err}", file=sys.stderr)
+        with contextlib.suppress(OSError):
+            discard(out)
+        return 4
     for name in DOCS:
         print(out / name)
     return 0

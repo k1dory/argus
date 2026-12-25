@@ -11,13 +11,16 @@ so give it narrow permissions and no shell: the full command is on the MCP page 
 
 The agent starts in an empty directory of its own and leaves report.json there. The receiver checks
 it and builds the report in argus-reports/<incident>/, where the agent has no business writing.
-During a blind review the report is not built until a person decides: see STATUS.txt there.
+Before that it asks ARGUS itself, through mcp.json in --dir: during a blind review the report is not
+built until a person decides, see STATUS.txt there.
 
 A hook is answered after it is saved in argus-spool/, so a restart loses nothing: an interrupted
 investigation starts again, up to 3 times. Incidents run one at a time; an agent that fails on its
 own is logged and not repeated. POSIX, Python 3.9+, standard library only.
 """
 import argparse
+import contextlib
+import errno
 import fcntl
 import hashlib
 import hmac
@@ -34,13 +37,15 @@ import sys
 import tempfile
 import threading
 import time
-from collections import deque
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from itertools import islice
 from pathlib import Path
 
 sys.dont_write_bytecode = True
-import render  # noqa: E402  the script next to this one
+import blind  # noqa: E402
+import render  # noqa: E402  the scripts next to this one
+import supervisor  # noqa: E402
 
 EVENTS = ("incident.created", "incident.escalated")
 MAX_BODY = 1024 * 1024
@@ -51,9 +56,10 @@ MAX_ATTEMPTS = 3        # how many times one job may be started when restarts in
 MAX_SEEN = 10000        # finished deliveries remembered
 MAX_SKEW = timedelta(hours=24)
 SEEN_SECONDS = 3 * 24 * 3600  # longer than a signed request stays acceptable: 2 * MAX_SKEW
-GRACE = 10              # seconds between SIGTERM and SIGKILL
-RENDER_SECONDS = 20
-RETRY_SECONDS = 30
+RENDER_SECONDS = blind.SECONDS + 15
+STOP_SECONDS = supervisor.GRACE + 10  # after that the supervisor itself is in trouble
+RETRY_FIRST, RETRY_MAX = 1, 60  # seconds between attempts to save something on a failing disk
+CLEAN_ENTRIES, CLEAN_SECONDS = 200000, 30
 MANUAL = "https://github.com/k1dory/argus/blob/main/docs/manual.md, section «Страница «MCP» и приёмник вебхука»"
 OPT_OUT = "ARGUS_ALLOW_UNSAFE_AGENT_COMMAND"
 RUN_FILES = ("report.json",) + render.DOCS
@@ -111,20 +117,61 @@ def fsync_dir(path):
 
 
 def read_regular(path, limit):
-    """None for a missing file, a link, a pipe or a directory: an agent may have left any of them."""
+    """None for a missing file, a link, a pipe or a directory: an agent may have left any of them.
+    A disk error is raised: it says nothing about what the agent has done."""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    except OSError:
-        return None
+    except OSError as err:
+        if err.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.EMLINK, errno.ENXIO, errno.EACCES, errno.EPERM, errno.EOPNOTSUPP):
+            return None
+        raise
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             return None
         with os.fdopen(fd, "rb", closefd=False) as f:
             return f.read(limit)
-    except OSError:
-        return None
     finally:
         os.close(fd)
+
+
+def remove_tree(path):
+    """Removes a directory filled by an agent. Subdirectories are first moved up to the top, so the
+    depth does not matter; links are not followed; the work is bounded. OSError if anything is left."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    deadline, budget, moved = time.monotonic() + CLEAN_SECONDS, CLEAN_ENTRIES, 0
+    prefix = f".rm-{os.urandom(8).hex()}-"  # the agent may have used any name it could guess
+    top = os.open(path, flags)
+    try:
+        os.fchmod(top, 0o700)
+        queue = ["."]
+        while queue:
+            name = queue.pop()
+            here = os.open(name, flags, dir_fd=top)
+            try:
+                with os.scandir(here) as it:
+                    entries = [(x.name, x.is_dir(follow_symlinks=False)) for x in islice(it, budget + 1)]
+                budget -= len(entries)
+                if budget < 0 or time.monotonic() > deadline:
+                    raise OSError(f"{path}: too much to remove")
+                for x, is_dir in entries:
+                    if not is_dir:
+                        os.unlink(x, dir_fd=here)
+                    else:
+                        fd = os.open(x, flags, dir_fd=here)  # it may be read-only: moving needs the right to write
+                        try:
+                            os.fchmod(fd, 0o700)
+                        finally:
+                            os.close(fd)
+                        moved += 1
+                        os.rename(x, f"{prefix}{moved}", src_dir_fd=here, dst_dir_fd=top)
+                        queue.append(f"{prefix}{moved}")
+            finally:
+                os.close(here)
+            if name != ".":
+                os.rmdir(name, dir_fd=top)
+    finally:
+        os.close(top)
+    os.rmdir(path)
 
 
 class Busy(Exception):
@@ -132,14 +179,17 @@ class Busy(Exception):
 
 
 class Spool:
-    """Jobs on disk. jobs/ holds waiting and interrupted ones, done/ the finished: a job moves with
-    one rename. The file name carries the order and the hash of the delivery id, so both directories
-    together are the memory of what has been accepted. Not thread safe: Receiver holds the lock."""
+    """Jobs on disk. jobs/ holds the unfinished ones, done/ the finished: a job moves with one rename.
+    The file name carries the order and the hash of the delivery id, so both directories together are
+    the memory of what has been accepted. Not thread safe: Receiver holds the lock.
+
+    A job: incident; attempts, how many times the agent was started; outcome, why there is no report or
+    "report". With an outcome the agent has done its part: only publishing is left, even after a restart."""
 
     def __init__(self, root):
         self.root = Path(root)
-        self.jobs_dir, self.done_dir, self.bad_dir, self.work_dir = (self.root / x for x in ("jobs", "done", "bad", "work"))
-        for d in (self.root, self.jobs_dir, self.done_dir, self.bad_dir, self.work_dir):
+        dirs = self.jobs_dir, self.done_dir, self.bad_dir, self.work_dir, self.run_dir = [self.root / x for x in ("jobs", "done", "bad", "work", "run")]
+        for d in (self.root, *dirs):
             private_dir(d)
         self.lock = os.open(self.root / "lock", os.O_RDWR | os.O_CREAT, 0o600)
         try:
@@ -147,8 +197,6 @@ class Spool:
         except OSError:
             os.close(self.lock)
             raise Busy(f"{self.root}: another receiver is using this directory") from None
-        for x in self.work_dir.iterdir():  # left by a killed receiver
-            shutil.rmtree(x, ignore_errors=True)
         self.jobs, self.seen, self.last = {}, {}, 0
         self.load()
 
@@ -180,9 +228,10 @@ class Spool:
     def read(path):
         try:
             job = json.loads(read_regular(path, 4096) or b"")
-            if INCIDENT.fullmatch(job["incident"]) and type(job["attempts"]) is int and job["attempts"] >= 0:
-                return {"incident": job["incident"], "attempts": job["attempts"]}
-        except (ValueError, KeyError, TypeError, RecursionError):
+            if (INCIDENT.fullmatch(job["incident"]) and type(job["attempts"]) is int and job["attempts"] >= 0
+                    and isinstance(job["outcome"], (str, type(None)))):
+                return {k: job[k] for k in ("incident", "attempts", "outcome")}
+        except (OSError, ValueError, KeyError, TypeError, RecursionError):
             pass
         return None
 
@@ -214,7 +263,7 @@ class Spool:
     def add(self, delivery, incident):
         self.last = max(time.time_ns(), self.last + 1)
         key = self.key(delivery)
-        name, job = f"{self.last:020d}-{key}.json", {"incident": incident, "attempts": 0}
+        name, job = f"{self.last:020d}-{key}.json", {"incident": incident, "attempts": 0, "outcome": None}
         try:
             self.save(name, job)
         except OSError:
@@ -222,18 +271,60 @@ class Spool:
             raise
         self.jobs[name], self.seen[key] = job, name
 
-    def start(self, name):
-        """Counted before the run: a job that takes the receiver down must not do it forever."""
-        job = dict(self.jobs[name], attempts=self.jobs[name]["attempts"] + 1)
+    def update(self, name, **change):
+        job = dict(self.jobs[name], **change)
         self.save(name, job)
         self.jobs[name] = job
 
     def finish(self, name):
-        del self.jobs[name]
-        os.replace(self.jobs_dir / name, self.done_dir / name)
+        """Forgets the job only when its move to done/ is on the disk. May be called again after an error."""
+        try:
+            os.replace(self.jobs_dir / name, self.done_dir / name)
+        except FileNotFoundError:
+            if not (self.done_dir / name).is_file():  # not moved by an earlier call either
+                raise
         fsync_dir(self.done_dir)
         fsync_dir(self.jobs_dir)
-        self.prune()
+        del self.jobs[name]
+        try:
+            (self.run_dir / name).unlink(missing_ok=True)
+            self.report(name).unlink(missing_ok=True)
+            self.prune()
+        except OSError:
+            pass  # rubbish only, the next call tries again
+
+    def report(self, name):
+        """The agent's report between its end and the publishing."""
+        return self.run_dir / f"{name}.report"
+
+    def own(self, name):
+        """The lock of one job, or None while an agent of an earlier receiver may still work on it."""
+        fd = os.open(self.run_dir / name, os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fd
+        except BlockingIOError:
+            os.close(fd)
+            return None
+        except BaseException:
+            os.close(fd)
+            raise
+
+    def clean(self):
+        """Removes working directories. What cannot be removed is put aside; nothing here may stop the work."""
+        try:
+            left = list(self.work_dir.iterdir())
+        except OSError:
+            return
+        for x in left:
+            try:
+                remove_tree(x)
+            except (OSError, RecursionError):
+                try:
+                    os.replace(x, Path(tempfile.mkdtemp(dir=self.bad_dir)) / "work")
+                    log(f"a working directory that cannot be removed was set aside in {self.bad_dir}")
+                except OSError:
+                    pass
 
     def prune(self):
         done = sorted(n for n in self.seen.values() if n not in self.jobs)
@@ -243,27 +334,6 @@ class Spool:
                 break
             (self.done_dir / name).unlink(missing_ok=True)
             del self.seen[JOB_NAME.fullmatch(name)[2]]
-
-
-def signal_group(proc, sig):
-    try:
-        os.killpg(proc.pid, sig)
-        return True
-    except (ProcessLookupError, PermissionError):  # macOS: EPERM when only zombies are left
-        return False
-
-
-def end_group(proc, grace):
-    """The agent and everything it has started: ask, wait, then kill."""
-    signal_group(proc, signal.SIGTERM)
-    deadline = time.monotonic() + grace
-    while time.monotonic() < deadline:
-        proc.poll()
-        if not signal_group(proc, 0):
-            break
-        time.sleep(0.05)
-    signal_group(proc, signal.SIGKILL)
-    proc.wait()
 
 
 def cut(sock):
@@ -277,11 +347,12 @@ class Receiver(ThreadingHTTPServer):
     daemon_threads = True
     request_queue_size = 64
 
-    def __init__(self, addr, secret, command, timeout=1800, root=".", show_output=False):
+    def __init__(self, addr, secret, command, timeout=1800, root=".", show_output=False, mcp_config=None):
         self.secret, self.timeout, self.show_output = secret.encode(), timeout, show_output
         # The agent starts in another directory: ./agent.sh must still be found.
         self.command = [os.path.abspath(command[0]) if os.sep in command[0] else command[0], *command[1:]]
         root = Path(root).resolve()
+        self.mcp_config = Path(mcp_config).expanduser().resolve() if mcp_config else root / "mcp.json"
         self.reports = root / "argus-reports"
         private_dir(self.reports)
         self.spool = Spool(root / "argus-spool")
@@ -292,6 +363,8 @@ class Receiver(ThreadingHTTPServer):
             raise
         self.slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
         self.stopping, self.changed = False, threading.Condition()
+        self.published = set()  # jobs that only have to be moved to done/
+        self.retry, self.blocked = {}, {}  # job -> (when, pause) after an error; job -> since when an old agent holds it
         self.worker = threading.Thread(target=self.work, daemon=True)
         self.worker.start()
 
@@ -336,122 +409,212 @@ class Receiver(ThreadingHTTPServer):
             self.changed.notify_all()
             return 202
 
+    def pause(self, name, seconds=None):
+        """This job waits; the others go on."""
+        last = self.retry.get(name, (0, RETRY_FIRST / 2))[1]
+        seconds = seconds or min(last * 2, RETRY_MAX)
+        self.retry[name] = (time.monotonic() + seconds, seconds)
+
+    def next_job(self):
+        """The oldest job that is not waiting after an error, or None when stopping."""
+        with self.changed:
+            while not self.stopping:
+                now = time.monotonic()
+                ready = [n for n in self.spool.jobs if self.retry.get(n, (0,))[0] <= now]
+                if ready:
+                    return min(ready)
+                waits = [self.retry[n][0] - now for n in self.spool.jobs]
+                self.changed.wait(max(min(waits), 0.01) if waits else None)
+            return None
+
     def work(self):
         while True:
-            with self.changed:
-                self.changed.wait_for(lambda: self.stopping or self.spool.jobs)
-                if self.stopping:
-                    return
-                name = min(self.spool.jobs)
-                incident, attempts = self.spool.jobs[name]["incident"], self.spool.jobs[name]["attempts"]
-                if attempts < MAX_ATTEMPTS:
-                    try:
-                        self.spool.start(name)
-                    except OSError as err:
-                        log(f"{incident}: waiting, cannot save the job: {type(err).__name__}")
-                        self.changed.wait_for(lambda: self.stopping, RETRY_SECONDS)
-                        continue
+            name = self.next_job()
+            if name is None:
+                return
+            incident = self.spool.jobs[name]["incident"]
             try:
-                if attempts >= MAX_ATTEMPTS:
-                    log(f"{incident}: given up after {attempts} interrupted runs")
-                    self.no_report(incident, "The investigation was interrupted too many times.")
-                elif not self.investigate(incident):
-                    log(f"{incident}: interrupted, will start again after a restart")
-                    continue
-            except Exception as err:  # one bad job must not stop the others
-                log(f"{incident}: failed: {type(err).__name__}")
-            with self.changed:
-                try:
-                    self.spool.finish(name)
-                except OSError as err:
-                    log(f"{incident}: cannot mark the job as finished: {type(err).__name__}")
+                finished = self.step(name, incident)
+            except Exception as err:  # not the agent's fault: the job stays, no attempt is lost
+                self.pause(name)
+                log(f"{incident}: {type(err).__name__}, will try again in {self.retry[name][1]} s")
+            else:
+                if finished:
+                    self.retry.pop(name, None)
+                    self.blocked.pop(name, None)
+                    self.published.discard(name)
 
-    def investigate(self, incident):
-        """One run of the agent. False if the receiver is stopping and the job must stay."""
+    def update(self, name, **change):
+        with self.changed:
+            self.spool.update(name, **change)
+
+    def step(self, name, incident):
+        """Takes the job as far as it can go. True when it is finished; an exception means a retry."""
         out = self.reports / incident
-        private_dir(out)
-        render.retire(out, RUN_FILES)
-        render.set_status(out, "The investigation is running. An earlier report, if any, is in previous/.")
-        # A new directory each time: nothing to read there and no report of an earlier run.
-        cwd = Path(tempfile.mkdtemp(prefix=incident + "-", dir=self.spool.work_dir))
-        try:
-            if not self.run_agent(incident, cwd):
-                render.set_status(out, "The investigation was interrupted. It starts again with the receiver.\n"
-                                       "An earlier report, if any, is in previous/.")
+        if self.spool.jobs[name]["outcome"] is None:
+            lock = self.spool.own(name)
+            if lock is None:
+                self.wait_for_old_agent(name, incident)
                 return False
-            self.report(incident, cwd / "report.json", out)
-        finally:
-            shutil.rmtree(cwd, ignore_errors=True)
+            try:
+                outcome = self.investigate(name, incident, out, lock)
+            finally:
+                os.close(lock)
+            if outcome is None:
+                return False
+        if name not in self.published:
+            self.publish(incident, out, self.spool.jobs[name]["outcome"], self.spool.report(name))
+            self.published.add(name)
+        with self.changed:
+            self.spool.finish(name)
         return True
 
-    def run_agent(self, incident, cwd):
+    def wait_for_old_agent(self, name, incident):
+        now = time.monotonic()
+        if name not in self.blocked:
+            self.blocked[name] = now
+            log(f"{incident}: an agent of the previous receiver is still running, waiting for it")
+        elif self.blocked[name] is not True and now - self.blocked[name] > self.timeout:
+            self.blocked[name] = True  # said once
+            log(f"{incident}: the agent of the previous receiver did not end in {self.timeout} s, the job stays in the queue: stop that agent")
+        self.pause(name, RETRY_FIRST)
+
+    def investigate(self, name, incident, out, lock):
+        """One run of the agent; its outcome is saved before anything else happens. None if the
+        receiver is stopping: the job must stay."""
+        attempts = self.spool.jobs[name]["attempts"]
+        self.spool.clean()
+        private_dir(out)
+        if attempts:
+            for x in RUN_FILES:  # of the interrupted run; the earlier report is already in previous/
+                (out / x).unlink(missing_ok=True)
+        else:
+            render.retire(out, RUN_FILES)
+        if attempts >= MAX_ATTEMPTS:
+            log(f"{incident}: given up after {attempts} interrupted runs")
+            outcome = "The investigation was interrupted too many times."
+        else:
+            render.set_status(out, "The investigation is running. An earlier report, if any, is in previous/.")
+            # A new directory each time: nothing to read there and no report of an earlier run.
+            cwd = Path(tempfile.mkdtemp(prefix=incident + "-", dir=self.spool.work_dir))
+            # Counted before the run: a job that takes the receiver down must not do it forever.
+            self.update(name, attempts=attempts + 1)
+            try:
+                ended = self.run_agent(incident, cwd, lock)
+            except OSError:  # the supervisor was not started, so the agent was not either
+                self.update(name, attempts=attempts)
+                raise
+            if not ended:
+                log(f"{incident}: interrupted, will start again")
+                with contextlib.suppress(OSError):
+                    render.set_status(out, "The investigation was interrupted. It starts again with the receiver.\n"
+                                           "An earlier report, if any, is in previous/.")
+                return None
+            outcome = self.insist(lambda: self.collect(incident, cwd / "report.json", self.spool.report(name)))
+        # The agent has done its work: a disk error must not make it start again.
+        self.insist(lambda: self.update(name, outcome=outcome))
+        self.spool.clean()
+        return outcome
+
+    def insist(self, action):
+        """Repeats until the disk obeys. If the receiver stops first, the job starts again later."""
+        pause = RETRY_FIRST
+        while True:
+            try:
+                return action()
+            except OSError as err:
+                log(f"cannot save the result: {type(err).__name__}, will try again in {pause} s")
+                with self.changed:
+                    if self.changed.wait_for(lambda: self.stopping, pause):
+                        raise
+                pause = min(pause * 2, RETRY_MAX)
+
+    def run_agent(self, incident, cwd, lock):
+        """True when the agent has ended by itself or was too slow, False when it was interrupted."""
         # The agent does not need the webhook secret.
         env = {k: v for k, v in os.environ.items() if k not in ("ARGUS_WEBHOOK_SECRET", "OLDPWD")}
         env["PWD"] = str(cwd)
         # Its answer repeats the verdict, and the log may be read by the person in a blind review.
         output = None if self.show_output else subprocess.DEVNULL
+        argv = [sys.executable, "-B", supervisor.__file__, str(lock), *(a.replace("{id}", incident) for a in self.command)]
+        # Start only what has not been asked to stop yet. Never inherited: see supervisor.py for the pipe.
+        agent = subprocess.Popen(argv, env=env, cwd=cwd, stdin=subprocess.PIPE, stdout=output, stderr=output,
+                                 start_new_session=True, pass_fds=(lock,))
         log(f"{incident}: agent started")
-        try:
-            agent = subprocess.Popen([a.replace("{id}", incident) for a in self.command], env=env, cwd=cwd,
-                                     stdin=subprocess.DEVNULL, stdout=output, stderr=output, start_new_session=True)
-        except OSError as err:
-            log(f"{incident}: agent failed: {type(err).__name__}")
+        deadline, late, asked = time.monotonic() + self.timeout, False, None
+        with agent.stdin as pipe:
+            while True:
+                try:
+                    code = agent.wait(0.2)
+                    break
+                except subprocess.TimeoutExpired:
+                    now = time.monotonic()
+                    if asked is None and (self.stopping or now >= deadline):
+                        late, asked = not self.stopping, now
+                        pipe.close()
+                    elif asked and now - asked > STOP_SECONDS:
+                        log(f"{incident}: the agent cannot be stopped")
+                        if self.stopping:
+                            return False
+                        asked = now
+        if late:
+            log(f"{incident}: agent failed: stopped after {self.timeout} s")
             return True
-        deadline = time.monotonic() + self.timeout
-        while True:
-            try:
-                code = agent.wait(0.2)
-                signal_group(agent, signal.SIGKILL)  # what the agent has left behind
-                log(f"{incident}: agent finished, exit code {code}")
-                return True
-            except subprocess.TimeoutExpired:
-                late = time.monotonic() >= deadline
-                if self.stopping or late:
-                    end_group(agent, GRACE)
-                    if late:
-                        log(f"{incident}: agent failed: stopped after {self.timeout} s")
-                    return late
+        if asked or code < 0:  # below zero: the supervisor was killed, its agent may still be alive
+            return False
+        log(f"{incident}: agent finished, exit code {code}" if code != 127 else f"{incident}: agent failed: the command was not found")
+        return True
 
-    def no_report(self, incident, why):
-        out = self.reports / incident
-        private_dir(out)
-        render.retire(out, RUN_FILES)
-        render.set_status(out, f"No report. {why}\nAn earlier report, if any, is in previous/.")
-
-    def report(self, incident, src, out):
+    def collect(self, incident, src, dst):
+        """Takes the report out of the agent's directory and says how the run ended."""
         body = read_regular(src, render.MAX_REPORT + 1)
+        if body is not None:
+            render.write(dst, body)
+            return "report"
+        log(f"{incident}: the agent left no report.json in its current directory; the launch command: {MANUAL}")
+        return ("The agent did not write report.json in its current directory.\n"
+                f"If the launch command is from an older version, replace it: {MANUAL}")
+
+    def publish(self, incident, out, outcome, saved):
+        """What a person will see. Repeated from the start after an error or a restart."""
+        private_dir(out)
+        render.discard(out)
+        body = read_regular(saved, render.MAX_REPORT + 1) if outcome == "report" else None
+        if outcome == "report" and body is None:
+            outcome = "The saved report.json has disappeared from argus-spool."
         if body is None:
-            log(f"{incident}: the agent left no report.json in its current directory; the launch command: {MANUAL}")
-            self.no_report(incident, "The agent did not write report.json in its current directory.\n"
-                                     f"If the launch command is from an older version, replace it: {MANUAL}")
+            render.set_status(out, f"No report. {outcome}\nAn earlier report, if any, is in previous/.")
             return
-        render.write(out / "report.json", body)
         # Separate process: a broken report must not take the receiver down. Its messages may quote
         # the agent, so the log gets only the outcome.
-        script = str(Path(render.__file__).resolve())
+        src, script = out / "report.json", str(Path(render.__file__).resolve())
+        render.write(src, body)
         try:
-            code = subprocess.run([sys.executable, "-B", script, str(out / "report.json")], stdin=subprocess.DEVNULL,
-                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
-                                  timeout=RENDER_SECONDS).returncode
-        except (OSError, subprocess.SubprocessError) as err:
-            code = type(err).__name__
+            code = subprocess.run([sys.executable, "-B", script, "--mcp-config", str(self.mcp_config), "--incident", incident, str(src), str(out)],
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                  start_new_session=True, timeout=RENDER_SECONDS).returncode
+        except subprocess.TimeoutExpired:
+            render.discard(out)
+            render.set_waiting(src, out, self.mcp_config, incident, "building it took too long")
+            code = 3
         if code == 0:
             log(f"{incident}: report ready: {out}")
         elif code == 3:
-            log(f"{incident}: report is waiting for the human decision: {out / 'STATUS.txt'}")
-        else:
-            log(f"{incident}: report failed: {code}")
-            render.discard(out)
+            log(f"{incident}: report is waiting, see {out / 'STATUS.txt'}")
+        elif code == 1:
+            log(f"{incident}: report failed: report.json was rejected")
             render.set_status(out, "No report: report.json was rejected. To see why, run\n\n"
-                                   f"    python3 {render.shlex.quote(script)} {render.shlex.quote(str(out / 'report.json'))}\n\n"
+                                   f"    {render.later(src, out, self.mcp_config, incident)}\n\n"
                                    "An earlier report, if any, is in previous/.")
+        else:
+            raise OSError(f"render.py ended with {code}")
 
     def stop(self):
         """No new hooks, no new jobs, no agent left behind. The interrupted job stays in the spool."""
         with self.changed:
             self.stopping = True
             self.changed.notify_all()
-        self.worker.join(GRACE + RENDER_SECONDS + 5)
+        self.worker.join(STOP_SECONDS + RENDER_SECONDS)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -501,6 +664,7 @@ def main():
     p.add_argument("--key", help="TLS key, PEM")
     p.add_argument("--timeout", type=int, default=1800, help="seconds per incident")
     p.add_argument("--dir", default=".", help="where argus-reports/ and argus-spool/ live; the current directory by default")
+    p.add_argument("--mcp-config", metavar="FILE", help="where the receiver finds argus-mcp to ask about blind reviews; mcp.json in --dir by default")
     p.add_argument("--show-agent-output", action="store_true",
                    help="for setting up: the output repeats the verdict, so it is dropped by default")
     p.add_argument("command", nargs="+")
@@ -538,13 +702,17 @@ def main():
         if a.cert:
             ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             ctx.load_cert_chain(a.cert, a.key)
-        srv = Receiver((host, int(port)), secret, a.command, a.timeout, a.dir, a.show_agent_output)
+        srv = Receiver((host, int(port)), secret, a.command, a.timeout, a.dir, a.show_agent_output, a.mcp_config)
     except (OSError, Busy) as err:
         sys.exit(f"cannot start: {err}")
     if ctx:
         srv.socket = ctx.wrap_socket(srv.socket, server_side=True, do_handshake_on_connect=False)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     log(f"listening on {a.listen}")
+    try:
+        blind.load_config(srv.mcp_config)
+    except blind.Unknown as err:
+        log(f"WARNING: reports will wait for a person, {srv.mcp_config}: {err}")
     os.read(wake_r, 1)
     log("stopping")
     srv.stop()

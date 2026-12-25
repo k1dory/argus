@@ -19,13 +19,16 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
+import render
+import supervisor
 import webhook
+from fake_argus import FakeArgus
 from test_render import EXAMPLE
 
 SECRET = "s" * 32
 HERE = Path(__file__).resolve().parent
 # argv of every agent below: the file for its notes, then the text with the incident number.
-NOTE = "import os, sys, time; note = lambda s: open(sys.argv[1], 'a').write(s + '\\n'); inc = sys.argv[2].split()[-1];"
+NOTE = "import os, signal, sys, time; note = lambda s: open(sys.argv[1], 'a').write(s + '\\n'); inc = sys.argv[2].split()[-1];"
 SLEEPER = NOTE + "import subprocess; p = subprocess.Popen(['sleep', '60']); note(inc + ' ' + str(p.pid)); time.sleep(60)"
 
 
@@ -57,6 +60,22 @@ def until(what, seconds=15):
     raise AssertionError("timed out")
 
 
+def report(inc="INC-7", **change):
+    return json.dumps(dict(EXAMPLE, incidents=[inc], **change))
+
+
+def failing(real, times, error=OSError(5, "I/O error")):
+    """The real function after a few disk errors."""
+    left = [times]
+
+    def f(*args, **kw):
+        if left[0]:
+            left[0] -= 1
+            raise error
+        return real(*args, **kw)
+    return f
+
+
 def gone(pid):
     try:
         os.kill(pid, 0)
@@ -72,6 +91,12 @@ class Base(unittest.TestCase):
         self.dir = Path(tmp.name).resolve()
         self.log = self.dir / "calls"
         self.log.touch()
+        self.argus = FakeArgus()
+        self.addCleanup(self.argus.stop)
+        self.argus.config(self.dir / "mcp.json")
+        fast = mock.patch.object(webhook, "RETRY_FIRST", 0.05)
+        fast.start()
+        self.addCleanup(fast.stop)
         self.spool, self.reports = self.dir / "argus-spool", self.dir / "argus-reports"
 
     def notes(self):
@@ -174,7 +199,7 @@ class Hook(Base):
                 self.assertEqual(synced, [False, True])  # the file, then its directory
                 name = self.files("jobs")[0]
                 self.assertIn(key, name)
-        for d in (self.spool, self.spool / "jobs", self.spool / "done", self.reports):
+        for d in (self.spool, self.spool / "jobs", self.spool / "done", self.spool / "run", self.reports):
             self.assertEqual(stat.S_IMODE(d.stat().st_mode), 0o700, d)
         self.assertEqual(stat.S_IMODE((self.spool / "jobs" / name).stat().st_mode), 0o600)
 
@@ -197,7 +222,7 @@ class Hook(Base):
 
     def test_dead_worker_does_not_accept(self):
         self.start()
-        with mock.patch.object(threading, "excepthook"), mock.patch.object(self.srv, "investigate", side_effect=SystemExit):
+        with mock.patch.object(threading, "excepthook"), mock.patch.object(self.srv, "step", side_effect=SystemExit):
             self.assertEqual(self.post(hook()), 202)
             self.srv.worker.join(5)
         self.assertEqual(self.post(hook("INC-8", "d2")), 503)
@@ -215,7 +240,7 @@ class Hook(Base):
         return NOTE + f"open('report.json', 'w').write({body!r}); {then}"
 
     def test_renders_the_report_outside_the_agent_directory(self):
-        self.start(self.write_report(json.dumps(EXAMPLE), "open('incident.html', 'w').write('<script>')"))
+        self.start(self.write_report(report(), "open('incident.html', 'w').write('<script>')"))
         self.assertEqual(self.post(hook()), 202)
         self.calls()
         out = self.reports / "INC-7"
@@ -225,22 +250,47 @@ class Hook(Base):
         self.assertIn("INC-7: report ready", self.out.getvalue())
 
     def test_blind_review(self):
-        self.start(self.write_report(json.dumps(dict(EXAMPLE, verdict_hidden=True)), "print('it is a true_positive')"))
+        self.argus.hidden = {"INC-7"}
+        self.start(self.write_report(report(), "print('it is a true_positive')"))
         self.assertEqual(self.post(hook()), 202)
         self.calls()
         out = self.reports / "INC-7"
         self.assertEqual(sorted(x.name for x in out.iterdir()), ["STATUS.txt", "report.json"])
-        self.assertIn("Waiting for the human decision", (out / "STATUS.txt").read_text())
-        self.assertIn("waiting for the human decision", self.out.getvalue())
+        self.assertIn("INC-7 is in blind review", (out / "STATUS.txt").read_text())
+        self.assertIn("INC-7: report is waiting", self.out.getvalue())
         self.assertNotIn("true_positive", self.out.getvalue())
+
+    def test_blind_review_does_not_depend_on_the_agent(self):
+        self.argus.hidden = {"INC-7"}
+        # Another incident in the report, or an old field that says there is nothing to hide.
+        for i, body in enumerate((report("INC-8"), report(verdict_hidden=False))):
+            self.start(self.write_report(body))
+            self.assertEqual(self.post(hook(delivery=str(i))), 202)
+            self.calls()
+            self.stop()
+            out = self.reports / "INC-7"
+            self.assertEqual(sorted(x.name for x in out.iterdir() if x.name != "previous"), ["STATUS.txt", "report.json"])
+            self.assertIn("was rejected", (out / "STATUS.txt").read_text())
+
+    def test_report_waits_when_the_server_is_silent(self):
+        self.argus.status = 503
+        self.start(self.write_report(report()))
+        self.assertEqual(self.post(hook()), 202)
+        self.calls()
+        out = self.reports / "INC-7"
+        self.assertEqual(sorted(x.name for x in out.iterdir()), ["STATUS.txt", "report.json"])
+        with mock.patch.object(webhook.subprocess, "run", side_effect=subprocess.TimeoutExpired("render", 1)):
+            self.assertEqual(self.post(hook(delivery="d2")), 202)
+            self.calls()
+        self.assertIn("took too long", (out / "STATUS.txt").read_text())
 
     def test_failed_rerun_does_not_leave_the_old_report(self):
         bad = {"nothing": NOTE, "rejected": self.write_report('{"true_positive": 1}'), "link": NOTE + f"os.symlink({str(self.dir / 'valid.json')!r}, 'report.json')",
                "pipe": NOTE + "os.mkfifo('report.json')", "directory": NOTE + "os.mkdir('report.json')", "crash": NOTE + "sys.exit(3)"}
-        (self.dir / "valid.json").write_text(json.dumps(EXAMPLE))
+        (self.dir / "valid.json").write_text(report())
         for name, code in bad.items():
             with self.subTest(name):
-                self.start(self.write_report(json.dumps(EXAMPLE)))
+                self.start(self.write_report(report()))
                 self.assertEqual(self.post(hook(delivery=name + "1")), 202)
                 self.calls()
                 self.stop()
@@ -254,18 +304,61 @@ class Hook(Base):
                 self.assertTrue((out / "previous/incident.html").is_file())
         self.assertNotIn("true_positive", self.out.getvalue())
 
-    def test_broken_render_does_not_stop_the_worker(self):
-        self.start(self.write_report(json.dumps(EXAMPLE), "note(inc)"))
-        with mock.patch.object(webhook.subprocess, "run", side_effect=FileNotFoundError):
-            self.assertEqual(self.post(hook()), 202)
-            self.assertEqual(self.calls(), ["INC-7"])
-        with mock.patch.object(webhook.render, "retire", side_effect=OSError):
-            self.assertEqual(self.post(hook("INC-8", "d2")), 202)
-            self.assertEqual(self.calls(), ["INC-7"])
-        self.assertEqual(self.post(hook("INC-9", "d3")), 202)
-        self.assertEqual(self.calls(), ["INC-7", "INC-9"])
-        self.assertIn("INC-7: report failed: FileNotFoundError", self.out.getvalue())
-        self.assertIn("INC-8: failed: OSError", self.out.getvalue())
+    def test_disk_errors_keep_the_job_and_do_not_repeat_the_agent(self):
+        """Every place where the receiver touches the disk fails twice, then works."""
+        spool = webhook.Spool
+        places = [
+            (webhook, "private_dir"), (webhook.render, "retire"), (webhook.render, "set_status"), (webhook.render, "write"), (webhook.render, "discard"),
+            (webhook.tempfile, "mkdtemp"), (webhook, "read_regular"), (webhook, "fsync_dir"), (webhook.os, "replace"), (webhook.os, "fsync"),
+            (webhook.subprocess, "Popen"), (webhook.subprocess, "run"), (spool, "own"), (spool, "update"), (spool, "finish")]
+        for i, (where, name) in enumerate(places):
+            with self.subTest(name):
+                self.start(self.write_report(report(), "note(inc)"))
+                srv, before = self.srv, len(self.notes())
+                with srv.changed:  # the worker sees the job together with the errors
+                    srv.spool.add(str(i), "INC-7")
+                    patch = mock.patch.object(where, name, failing(getattr(where, name), 2))
+                    patch.start()
+                    srv.changed.notify_all()
+                try:
+                    self.calls()
+                finally:
+                    patch.stop()
+                self.stop()
+                self.assertEqual(self.notes()[before:], ["INC-7"], "the agent must run exactly once")
+                self.assertTrue((self.reports / "INC-7/incident.html").is_file())
+                self.assertFalse((self.reports / "INC-7/STATUS.txt").exists())
+                self.assertEqual((self.files("jobs"), self.files("run")), ([], []))
+                done = json.loads((self.spool / "done" / self.files("done")[-1]).read_text())
+                self.assertEqual(done, {"incident": "INC-7", "attempts": 1, "outcome": "report"})
+
+    def test_one_broken_incident_does_not_hold_the_others(self):
+        self.start(self.write_report("{}", "note(inc)"))
+        (self.reports / "INC-7").write_text("a file in the place of a directory")
+        self.assertEqual(self.post(hook()), 202)
+        self.assertEqual(self.post(hook("INC-8", "d2")), 202)
+        until(lambda: self.notes() == ["INC-8"] and len(self.files("done")) == 1)
+        self.assertEqual(len(self.files("jobs")), 1)
+        (self.reports / "INC-7").unlink()
+        self.assertEqual(self.calls(), ["INC-8", "INC-7"])
+
+    def test_saved_outcome_is_only_published_after_a_restart(self):
+        for name in ("replace", "fsync"):
+            with self.subTest(name):
+                self.start(self.write_report(report(), "note(inc)"))
+                before = len(self.notes())
+                with mock.patch.object(webhook.Spool, "finish", side_effect=OSError(5, name)):
+                    self.assertEqual(self.post(hook(delivery=name)), 202)
+                    until(lambda: (self.reports / "INC-7/incident.html").exists() and self.srv.retry)
+                    self.assertEqual(self.post(hook(delivery=name)), 200)
+                    self.assertEqual(len(self.srv.spool.jobs), 1)
+                    self.stop()
+                job = json.loads((self.spool / "jobs" / self.files("jobs")[0]).read_text())
+                self.assertEqual(job["outcome"], "report")
+                self.start(NOTE + "note('again')")
+                self.assertEqual(self.calls()[before:], ["INC-7"])
+                self.assertTrue((self.reports / "INC-7/incident.html").is_file())
+                self.stop()
 
     def test_timeout_stops_the_whole_group(self):
         self.start(SLEEPER, timeout=1)
@@ -323,8 +416,9 @@ class Spool(Base):
     def test_damaged_files_are_set_aside(self):
         with self.open() as s:
             s.add("good", "INC-1")
-            for i, body in enumerate((b"", b"{", b"\xff", b"[]", b"[" * 4000, b'{"incident": "x; id", "attempts": 0}',
-                                      b'{"incident": "INC-2", "attempts": "0"}', b'{"incident": "INC-2", "attempts": -1}')):
+            for i, body in enumerate((b"", b"{", b"\xff", b"[]", b"[" * 4000, b'{"incident": "x; id", "attempts": 0, "outcome": null}',
+                                      b'{"incident": "INC-2", "attempts": "0", "outcome": null}', b'{"incident": "INC-2", "attempts": -1, "outcome": null}',
+                                      b'{"incident": "INC-2", "attempts": 0, "outcome": 1}')):
                 s.add(f"bad{i}", "INC-2")
                 (self.spool / "jobs" / max(s.jobs)).write_bytes(body)
         (self.spool / "jobs/notes.txt").write_text("x")
@@ -332,9 +426,60 @@ class Spool(Base):
         (self.spool / "jobs/.tmp-1").write_text("x")
         with self.open() as s:
             self.assertEqual([j["incident"] for j in s.jobs.values()], ["INC-1"])
-            self.assertEqual(len(self.files("bad")), 10)
+            self.assertEqual(len(self.files("bad")), 11)
             self.assertEqual(len(self.files("jobs")), 1)
             self.assertNotIn(s.key("bad0"), s.seen)  # ARGUS may send it again
+
+    def test_finish_can_be_repeated(self):
+        for what, where in (("replace", webhook.os), ("fsync_dir", webhook)):
+            with self.subTest(what), self.open() as s:
+                s.add(what, "INC-1")
+                name = max(s.jobs)
+                with mock.patch.object(where, what, failing(getattr(where, what), 1)):
+                    with self.assertRaises(OSError):
+                        s.finish(name)
+                    self.assertIn(name, s.jobs)  # not forgotten before it is safe
+                    s.finish(name)
+                self.assertNotIn(name, s.jobs)
+                self.assertIn(name, self.files("done"))
+
+    def test_deep_and_odd_trees_are_removed(self):
+        with self.open() as s:
+            fd = os.open(self.spool / "work", os.O_RDONLY)
+            for i in range(1200):  # deeper than recursion and the longest path allow
+                os.mkdir("d", dir_fd=fd)
+                new = os.open("d", os.O_RDONLY, dir_fd=fd)
+                os.close(fd)
+                fd = new
+            os.close(fd)
+            keep = self.dir / "keep"
+            keep.mkdir()
+            (keep / "file").write_text("x")
+            odd = self.spool / "work/odd"
+            (odd / "read-only/inner").mkdir(parents=True)
+            (odd / "read-only/file").write_text("x")
+            (odd / ".rm-1").mkdir()
+            os.symlink(keep, odd / "link")
+            os.symlink(keep, odd / "read-only/link")
+            os.mkfifo(odd / "pipe")
+            (odd / "read-only").chmod(0o500)
+            s.clean()
+            self.assertEqual((self.files("work"), self.files("bad")), ([], []))
+            self.assertTrue((keep / "file").exists())
+
+    def test_what_cannot_be_removed_is_set_aside(self):
+        with self.open() as s:
+            for name, limit in (("CLEAN_ENTRIES", 5), ("CLEAN_SECONDS", -1)):
+                (self.spool / "work/big").mkdir()
+                for i in range(10):
+                    (self.spool / f"work/big/{i}").touch()
+                with mock.patch.object(webhook, name, limit):
+                    s.clean()
+                self.assertEqual(self.files("work"), [])
+            self.assertEqual(len(self.files("bad")), 2)
+            (self.spool / "work/x").mkdir()
+            with mock.patch.object(webhook, "remove_tree", side_effect=RecursionError), mock.patch.object(webhook.os, "replace", side_effect=OSError):
+                s.clean()  # nothing helps, and still no exception
 
     def test_memory_is_bounded(self):
         with mock.patch.object(webhook, "MAX_SEEN", 3), self.open() as s:
@@ -351,12 +496,12 @@ class Spool(Base):
 class Process(Base):
     """The receiver as it is really started: signals, restarts, two copies."""
 
-    def run_receiver(self, code, port=0, stdout=None, **kw):
+    def run_receiver(self, code, port=0, stdout=None, options=(), **kw):
         if not port:
             with socket.create_server(("127.0.0.1", 0)) as s:
                 port = s.getsockname()[1]
         self.addr = ("127.0.0.1", port)
-        p = subprocess.Popen([sys.executable, "-B", str(HERE / "webhook.py"), "--listen", f"127.0.0.1:{port}", "--dir", str(self.dir), "--",
+        p = subprocess.Popen([sys.executable, "-B", str(HERE / "webhook.py"), "--listen", f"127.0.0.1:{port}", "--dir", str(self.dir), *options, "--",
                               *self.argv(code)], stdin=subprocess.DEVNULL, stdout=stdout or subprocess.DEVNULL, stderr=subprocess.STDOUT if stdout else subprocess.DEVNULL,
                              env=dict(os.environ, ARGUS_WEBHOOK_SECRET=SECRET), **kw)
         self.addCleanup(p.wait)
@@ -422,26 +567,96 @@ class Process(Base):
         self.assertEqual(post(self.addr, hook()), 202)
         until(self.notes)
         p.terminate()
-        self.assertEqual(p.wait(webhook.GRACE + 10), 0)
+        self.assertEqual(p.wait(supervisor.GRACE + 10), 0)
         self.assertEqual(self.notes()[1:], ["asked"])
         self.assertTrue(gone(int(self.notes()[0])))
 
     def test_attempts_are_bounded_when_the_receiver_is_killed(self):
         for run in range(webhook.MAX_ATTEMPTS):
-            p = self.run_receiver(SLEEPER, start_new_session=True)
+            p = self.run_receiver(SLEEPER)
             self.ready()
             self.assertEqual(post(self.addr, hook()), 200 if run else 202)
             until(lambda: len(self.notes()) == run + 1)
             p.kill()
             p.wait()
-            # SIGKILL leaves the agent behind: clean up what the test has started.
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(os.getpgid(int(self.notes()[-1].split()[1])), signal.SIGKILL)
         self.run_receiver(SLEEPER)
         self.ready()
         until(lambda: not self.files("jobs"))
         self.assertEqual(len(self.notes()), webhook.MAX_ATTEMPTS)
         self.assertIn("interrupted too many times", (self.reports / "INC-7/STATUS.txt").read_text())
+
+    # Takes 3 s to die, together with a child in its group: long enough for the next receiver to come.
+    SLOW = (NOTE + "\ndef bye(*_): time.sleep(3); note('end ' + str(os.getpid())); os._exit(0)\n"
+                   "signal.signal(signal.SIGTERM, bye); note('start ' + str(os.getpid()))\n"
+                   "while len(open(sys.argv[1]).readlines()) < 3: time.sleep(0.05)\n"
+                   "open('report.json', 'w').write({!r}); note('end ' + str(os.getpid()))")
+
+    def check_no_overlap(self):
+        until(lambda: not self.files("jobs"), 40)
+        notes = [x.split() for x in self.notes()]
+        self.assertEqual([x[0] for x in notes], ["start", "end", "start", "end"])
+        self.assertEqual((notes[0][1], notes[2][1]), (notes[1][1], notes[3][1]))
+        self.assertTrue((self.reports / "INC-7/incident.html").is_file())
+
+    def test_killed_receiver_leaves_no_second_agent(self):
+        code = self.SLOW.format(report())
+        p = self.run_receiver(code)
+        self.ready()
+        self.assertEqual(post(self.addr, hook()), 202)
+        until(self.notes)
+        p.kill()
+        p.wait()
+        self.run_receiver(code)  # at once, nothing is cleaned up by hand
+        self.ready()
+        self.check_no_overlap()
+
+    def test_killed_supervisor_as_well(self):
+        # The agent itself still holds the lock: nobody stops it, the job waits until it ends.
+        code = self.SLOW.format(report())
+        p = self.run_receiver(code)
+        self.ready()
+        self.assertEqual(post(self.addr, hook()), 202)
+        agent = int(until(self.notes)[0].split()[1])
+        parent = int(subprocess.run(["ps", "-o", "ppid=", "-p", str(agent)], stdout=subprocess.PIPE, check=True).stdout)
+        p.kill()
+        os.kill(parent, signal.SIGKILL)
+        p.wait()
+        with open(self.dir / "stdout", "wb") as f:
+            self.run_receiver(code, stdout=f, options=["--timeout", "2"])
+        self.ready()
+        until(lambda: "did not end in 2 s, the job stays in the queue" in (self.dir / "stdout").read_text())
+        self.assertEqual((len(self.notes()), len(self.files("jobs"))), (1, 1))
+        os.kill(agent, signal.SIGTERM)
+        until(lambda: not self.files("jobs"), 40)
+        self.assertEqual([x.split()[0] for x in self.notes()][:3], ["start", "end", "start"])
+
+    def test_everything_gets_sigterm_at_once(self):
+        # systemd does this. The agent dies first, but the job is interrupted, not finished.
+        p = self.run_receiver(NOTE + "note(str(os.getpid())); time.sleep(60)")
+        self.ready()
+        self.assertEqual(post(self.addr, hook()), 202)
+        agent = int(until(self.notes)[0])
+        parent = int(subprocess.run(["ps", "-o", "ppid=", "-p", str(agent)], stdout=subprocess.PIPE, check=True).stdout)
+        for pid in (agent, parent, p.pid):
+            os.kill(pid, signal.SIGTERM)
+        self.assertEqual(p.wait(20), 0)
+        self.assertEqual(len(self.files("jobs")), 1)
+
+    def test_unremovable_leftovers_do_not_stop_the_start(self):
+        (self.spool / "work").mkdir(parents=True)
+        fd = os.open(self.spool / "work", os.O_RDONLY)
+        for i in range(1200):
+            os.mkdir("d", dir_fd=fd)
+            new = os.open("d", os.O_RDONLY, dir_fd=fd)
+            os.close(fd)
+            fd = new
+        os.close(fd)
+        self.run_receiver(NOTE + "note(inc)")
+        self.ready()
+        self.assertEqual(post(self.addr, hook()), 202)
+        self.assertEqual(until(self.notes), ["INC-7"])
+        until(lambda: not self.files("jobs"))
+        self.assertEqual(self.files("work"), [])
 
     def test_second_receiver_is_refused(self):
         self.run_receiver(SLEEPER)

@@ -118,7 +118,7 @@ class Commands(unittest.TestCase):
         self.output = self.home / "output"
         with open(self.output, "wb") as out:
             p = subprocess.Popen(["bash", "-ec", block], cwd=self.home, stdin=subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True,
-                                 env={"HOME": str(self.home), "PATH": f"{self.home / 'stub'}:{os.environ['PATH']}", "ARGUS_WEBHOOK_SECRET": SECRET, **env})
+                                 env={"HOME": str(self.home), "PATH": f"{self.home / 'stub'}:{os.environ['PATH']}", "ARGUS_WEBHOOK_SECRET": SECRET, "ARGUS_MCP_TOKEN": "t", **env})
 
         def stop():
             with contextlib.suppress(ProcessLookupError, PermissionError):
@@ -133,7 +133,9 @@ class Commands(unittest.TestCase):
     def test_receiver_accepts_the_command_from_the_manual(self):
         self.sh(self.one("argus-agent/mcp.json <<"))
         self.real_receiver(self.one("webhook.py", "claude -p"))
-        self.assertNotIn("WARNING", self.said("listening on"))
+        self.said("listening on")
+        self.assertEqual(post(self.addr, hook()), 202)  # the stub agent leaves nothing
+        self.assertNotIn("WARNING", self.said("the agent left no report.json"))
 
     def test_receiver_refuses_the_rc48_command(self):
         self.assertNotEqual(self.real_receiver(RC48).wait(20), 0)
