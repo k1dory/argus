@@ -145,17 +145,22 @@ func TestToolSpanParentIsCurrentHTTPRequest(t *testing.T) {
 		}
 	}
 	// SDK отдаёт результат по SSE до выхода из обработчика: серверный спан POST
-	// завершается чуть позже ответа — ждём оба.
+	// завершается чуть позже ответа — ждём родителя каждого спана инструмента. Число POST
+	// не признак: их бывает больше, чем вызовов (инициализация, уведомления).
 	var spans tracetest.SpanStubs
 	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
 		spans = exp.GetSpans()
-		posts := 0
+		ended := map[string]bool{}
 		for _, s := range spans {
-			if s.Name == "POST" {
-				posts++
+			ended[s.SpanContext.SpanID().String()] = true
+		}
+		ready := 0
+		for _, s := range spans {
+			if s.Name == "mcp.tool sources_health" && ended[s.Parent.SpanID().String()] {
+				ready++
 			}
 		}
-		if posts >= 3 { // initialize + два вызова
+		if ready == 2 {
 			break
 		}
 	}

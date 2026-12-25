@@ -57,7 +57,8 @@ func TestEveryToolCovered(t *testing.T) {
 }
 
 // Ответ, который по содержимому подошёл бы любому инструменту.
-const plausible = `{"rows":[],"items":[],"sources":[],"incident":{},"queue":{},"person":{},"status":"resolved","matches":[],
+const plausible = `{"rows":[],"items":[],"sources":[],"incident":{"incident_id":"INC-7","rule_id":"r-1"},
+	"queue":{"total":0,"done":0,"incidents":[]},"instruction_version":"","person":{"person_id":"p"},"timeline":[],"incidents":[],
 	"incident_id":"INC-7","rule_id":"r-1","instruction":null,"id":"x","mode":"trial"}`
 
 // Перенаправление — ошибка, а не ответ: по нему не уходит ни запрос, ни токен, даже на
@@ -154,7 +155,7 @@ var consoleUnsafe = regexp.MustCompile(`[\x{0000}-\x{0008}\x{000b}-\x{001f}\x{00
 
 func (c *strictConsole) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		_ = json.NewEncoder(w).Encode(map[string]any{"incident": map[string]any{"incident_id": "INC-7", "actor_name": c.actor}})
+		_ = json.NewEncoder(w).Encode(map[string]any{"incident": map[string]any{"incident_id": "INC-7", "rule_id": "r-1", "actor_name": c.actor}})
 		return
 	}
 	body, _ := io.ReadAll(r.Body)
@@ -438,15 +439,15 @@ func TestTriageActorErrorsCarryNothingFromResponse(t *testing.T) {
 		status            int
 		want              string
 	}{
-		"резолв не того типа": {`{"status":"resolved","matches":[{"person_id":4242424242}]}`, "", 200, "ответ резолва не разбирается"},
-		"паспорт — не JSON":   {`{"status":"resolved","matches":[{"person_id":"p-1"}]}`, "k.sidorov", 200, "не JSON"},
-		"паспорт — отказ":     {`{"status":"resolved","matches":[{"person_id":"p-1"}]}`, "k.sidorov", 500, "консоль ответила 500"},
+		"резолв не того типа": {`{"alias":"i.petrov","status":"resolved","matches":[{"person_id":4242424242}]}`, "", 200, "не похож"},
+		"паспорт — не JSON":   {`{"alias":"i.petrov","status":"resolved","matches":[{"person_id":"p-1"}]}`, "k.sidorov", 200, "не JSON"},
+		"паспорт — отказ":     {`{"alias":"i.petrov","status":"resolved","matches":[{"person_id":"p-1"}]}`, "k.sidorov", 500, "консоль ответила 500"},
 	} {
 		t.Run(label, func(t *testing.T) {
 			s := sessionTo(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch {
 				case strings.HasPrefix(r.URL.Path, "/api/incidents/"):
-					_, _ = io.WriteString(w, `{"incident":{"incident_id":"INC-7","actor_name":"i.petrov"}}`)
+					_, _ = io.WriteString(w, `{"incident":{"incident_id":"INC-7","rule_id":"r-1","actor_name":"i.petrov"}}`)
 				case r.URL.Path == "/api/v1/actors":
 					_, _ = io.WriteString(w, tc.resolve)
 				default:

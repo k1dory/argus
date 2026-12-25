@@ -50,7 +50,7 @@ func (c *triageConsole) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/api/incidents/trial":
 		_, _ = io.WriteString(w, `{"rule_id":"r-1","agent":"agent","instruction_version":"0123456789ab","queue":{"total":2,"done":1,"incidents":["INC-7"]},"reports":[{"missed":1,"note":"REPORT-LEAK"}]}`)
 	case strings.HasPrefix(r.URL.Path, "/api/v1/actors/"):
-		_, _ = io.WriteString(w, `{"person":{"person_id":"p"},"incidents":[{"id":"INC-7","status":"STATUS-LEAK","rule_id":"r-1"}]}`)
+		_, _ = io.WriteString(w, `{"person":{"person_id":"p"},"incidents":[{"id":"INC-7","status":"STATUS-LEAK","rule_id":"r-1"}],"timeline":[]}`)
 	default:
 		http.NotFound(w, r)
 	}

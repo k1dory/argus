@@ -144,7 +144,7 @@ func actorTool(c *client, ps *profiles, now func() time.Time) func(context.Conte
 		}
 		personID := in.PersonID
 		if in.Alias != "" {
-			body, err := c.get(ctx, "/api/v1/actors", url.Values{"alias": {in.Alias}, "at": {now().UTC().Format(time.RFC3339)}}, "status", "matches")
+			body, err := c.get(ctx, "/api/v1/actors", url.Values{"alias": {in.Alias}, "at": {now().UTC().Format(time.RFC3339)}}, resolveAnswer(in.Alias))
 			if err != nil {
 				return p.toolError(err, known...)
 			}
@@ -161,7 +161,7 @@ func actorTool(c *client, ps *profiles, now func() time.Time) func(context.Conte
 			known = append(known, personID)
 		}
 		q := url.Values{"range": {in.Range}, "limit": {strconv.Itoa(in.Limit)}}
-		body, err := c.get(ctx, "/api/v1/actors/"+url.PathEscape(personID), q, "person")
+		body, err := c.get(ctx, "/api/v1/actors/"+url.PathEscape(personID), q, actorAnswer(personID))
 		if err != nil {
 			return p.toolError(err, known...)
 		}

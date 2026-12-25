@@ -143,9 +143,9 @@ func (e *statusError) forModel() string {
 	return fmt.Sprintf("консоль ответила %d", e.status)
 }
 
-// get — чтение из API консоли. need — поля, без которых ответ не от этого метода
-// API (JSON страницы входа, чужой сервис): иначе модель приняла бы его за «ничего не найдено».
-func (c *client) get(ctx context.Context, path string, q url.Values, need ...string) (json.RawMessage, error) {
+// get — чтение из API консоли. check — ответ именно этого метода и по существу
+// (answers.go): иначе модель приняла бы чужой или испорченный за «ничего не найдено».
+func (c *client) get(ctx context.Context, path string, q url.Values, check answerCheck) (json.RawMessage, error) {
 	u := strings.TrimRight(c.base, "/") + path
 	if len(q) > 0 {
 		u += "?" + q.Encode()
@@ -162,16 +162,17 @@ func (c *client) get(ctx context.Context, path string, q url.Values, need ...str
 		}
 		return nil, err
 	}
-	if len(need) > 0 {
-		var doc map[string]json.RawMessage
-		if err := json.Unmarshal(body, &doc); err != nil {
-			return nil, errUnexpectedAnswer
-		}
-		for _, k := range need {
-			if v, ok := doc[k]; !ok || string(v) == "null" {
-				return nil, errUnexpectedAnswer
-			}
-		}
+	v, err := decode(body)
+	if err != nil {
+		return nil, err
+	}
+	doc := object(v)
+	// error: null — обычное поле ответа поиска; текст в нём — сбой, даже при коде 200.
+	if e := doc["error"]; e != nil && e != "" {
+		return nil, &consoleError{text: "консоль сообщила об ошибке вместо ответа", detail: trim(fmt.Sprint(e), 500)}
+	}
+	if doc == nil || !check(doc) {
+		return nil, errUnexpectedAnswer
 	}
 	return body, nil
 }
@@ -413,7 +414,7 @@ func logTool(c *client, ps *profiles) func(context.Context, *mcp.CallToolRequest
 		if err != nil {
 			return p.toolError(err, resolved)
 		}
-		body, err := c.get(ctx, "/api/v1/log", q, "items")
+		body, err := c.get(ctx, "/api/v1/log", q, rowsWith("items", "ts"))
 		if err != nil {
 			return p.toolError(err, resolved)
 		}
@@ -451,7 +452,7 @@ func searchTool(c *client, ps *profiles, index string) func(context.Context, *mc
 				q.Set("raw", "0")
 			}
 		}
-		body, err := c.get(ctx, "/api/search", q, "rows")
+		body, err := c.get(ctx, "/api/search", q, rowsWith("rows", "time"))
 		if err != nil {
 			return p.toolError(err, resolved) // консоль может процитировать запрос с исходным субъектом
 		}
@@ -530,7 +531,7 @@ func newServer(c *client, ps *profiles, o triageOptions) *mcp.Server {
 			if in.Page > 0 {
 				q.Set("page", fmt.Sprint(in.Page))
 			}
-			body, err := c.get(ctx, "/api/incidents", q, "rows")
+			body, err := c.get(ctx, "/api/incidents", q, incidentsAnswer)
 			if err != nil {
 				return p.toolError(err)
 			}
@@ -543,7 +544,7 @@ func newServer(c *client, ps *profiles, o triageOptions) *mcp.Server {
 			if err != nil {
 				return p.toolError(err)
 			}
-			body, err := c.get(ctx, "/api/incidents/"+id, nil, "incident")
+			body, err := c.get(ctx, "/api/incidents/"+id, nil, cardAnswer(id))
 			if err != nil {
 				return p.toolError(err)
 			}
@@ -552,7 +553,7 @@ func newServer(c *client, ps *profiles, o triageOptions) *mcp.Server {
 	mcp.AddTool(server, &mcp.Tool{Name: "sources_health", Description: "Живость источников: коллекторы, последний heartbeat, EPS за минуту, дропы. " + untrustedNotice},
 		func(ctx context.Context, req *mcp.CallToolRequest, _ emptyIn) (*mcp.CallToolResult, any, error) {
 			p := ps.of(req)
-			body, err := c.get(ctx, "/api/sources", nil, "sources")
+			body, err := c.get(ctx, "/api/sources", nil, sourcesAnswer)
 			if err != nil {
 				return p.toolError(err)
 			}

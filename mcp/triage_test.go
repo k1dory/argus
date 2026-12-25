@@ -80,7 +80,8 @@ func (f *fakeConsole) handler(w http.ResponseWriter, r *http.Request) {
 		f.mu.Unlock()
 		switch r.URL.Query().Get("alias") {
 		case "project_7_bot", "ipetrov", "10.77.0.42":
-			_, _ = w.Write([]byte(actorResolvedBody))
+			// консоль возвращает alias из запроса
+			_, _ = w.Write([]byte(strings.Replace(actorResolvedBody, "ipetrov", r.URL.Query().Get("alias"), 1)))
 		case "10.77.0.99":
 			_, _ = w.Write([]byte(`{"alias":"10.77.0.99","at":"2026-10-24T10:00:00Z","status":"ambiguous","matches":[
 			 {"person_id":"i.petrov","display":"Иван Петров","kind":"person","alias_kind":"ip","valid_from":"2026-10-15T09:00:00Z","valid_to":null},

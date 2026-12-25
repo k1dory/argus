@@ -117,7 +117,7 @@ func (c *client) postVerdict(ctx context.Context, id, mode, token string, b []by
 		IncidentID string `json:"incident_id"`
 		Mode       string `json:"mode"`
 	}
-	if json.Unmarshal(out, &saved) != nil || saved.ID == "" || saved.IncidentID != id || saved.Mode != mode {
+	if json.Unmarshal(out, &saved) != nil || saved.ID == "" || !sameIncident(saved.IncidentID, id) || saved.Mode != mode {
 		return &consoleError{text: "запись вывода не подтверждена: " + errUnexpectedAnswer.text}
 	}
 	return nil
@@ -355,27 +355,24 @@ func addTriageTools(server *mcp.Server, c *client, ps *profiles, o triageOptions
 			if err != nil {
 				return p.toolError(err)
 			}
-			body, err := c.get(ctx, "/api/incidents/"+id+"/triage", nil)
+			body, err := c.get(ctx, "/api/incidents/"+id+"/triage", nil, instructionAnswer(id))
 			if err != nil {
 				return p.toolError(err)
 			}
 			var r struct {
-				IncidentID  string          `json:"incident_id"`
-				RuleID      string          `json:"rule_id"`
-				Instruction json.RawMessage `json:"instruction"` // null — у правила её нет; нет поля — ответ не консоли
+				RuleID      string `json:"rule_id"`
+				Instruction *struct {
+					Text    string `json:"text"`
+					Version string `json:"version"`
+				} `json:"instruction"`
 			}
-			var instruction *struct {
-				Text    string `json:"text"`
-				Version string `json:"version"`
-			}
-			if json.Unmarshal(body, &r) != nil || r.IncidentID != id || r.RuleID == "" || json.Unmarshal(r.Instruction, &instruction) != nil ||
-				instruction != nil && (instruction.Text == "" || instruction.Version == "") {
+			if json.Unmarshal(body, &r) != nil {
 				return p.toolError(errUnexpectedAnswer)
 			}
 			text, version := noInstruction, ""
-			if instruction != nil {
+			if r.Instruction != nil {
 				// Инструкцию пишет владелец, но секреты и ПДн из неё в модель тоже не уходят.
-				text, version = p.red.Text(instruction.Text), instruction.Version
+				text, version = p.red.Text(r.Instruction.Text), r.Instruction.Version
 			}
 			out := fmt.Sprintf("Инцидент %s, правило %s, instruction_version: %q\n\n%s\n\n%s", id, r.RuleID, version, text, answerRules)
 			if o.agentToken != "" {
@@ -429,7 +426,7 @@ func addTriageTools(server *mcp.Server, c *client, ps *profiles, o triageOptions
 			if in.Limit > 0 {
 				q.Set("limit", fmt.Sprint(in.Limit))
 			}
-			body, err := c.get(ctx, "/api/incidents/trial", q, "queue")
+			body, err := c.get(ctx, "/api/incidents/trial", q, trialAnswer(in.RuleID))
 			if err != nil {
 				return p.toolError(err)
 			}
