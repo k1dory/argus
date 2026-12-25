@@ -672,6 +672,25 @@ class Process(Base):
         until(lambda: not self.files("jobs"))
         self.assertEqual(self.files("work"), [])
 
+    def leave_and_run(self, make):
+        """The agent leaves something behind; returns when its job is over and the next one has started."""
+        self.run_receiver(NOTE + "note(inc)\n" + make)
+        self.ready()
+        for i in (1, 2):
+            self.assertEqual(post(self.addr, hook(f"INC-{i}", f"d{i}")), 202)
+            until(lambda: len(self.notes()) == i)
+        until(lambda: not self.files("jobs"))
+
+    def test_read_only_directory_of_an_agent_is_removed(self):
+        self.leave_and_run("os.makedirs('ro/inner'); open('ro/f', 'w').close(); os.chmod('ro', 0o500)")
+        self.assertEqual((self.files("work"), self.files("bad")), ([], []))
+
+    @unittest.skipUnless(hasattr(os, "chflags"), "needs immutable files without root (macOS)")
+    def test_immutable_file_of_an_agent_is_set_aside(self):
+        self.addCleanup(subprocess.run, ["chflags", "-R", "nouchg", str(self.dir)])
+        self.leave_and_run("import stat; open('f', 'w').close(); os.chflags('f', stat.UF_IMMUTABLE)")
+        self.assertEqual((self.files("work"), len(self.files("bad"))), ([], 2))
+
     def test_second_receiver_is_refused(self):
         self.run_receiver(SLEEPER)
         self.ready()
