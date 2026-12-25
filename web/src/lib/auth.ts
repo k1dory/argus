@@ -734,6 +734,14 @@ export async function createSession(user: string = ADMIN_USER, role: Role = "adm
   jar.set(SESSION_COOKIE, token, sessionCookieOptions(sessionExp(now, now, sso) - now));
 }
 
+/** Продлить куку сессии из обработчика маршрута — для адресов, которые идут мимо proxy. */
+export async function renewSessionCookie(): Promise<void> {
+  const jar = await cookies();
+  const token = jar.get(SESSION_COOKIE)?.value;
+  const renewed = token ? await renewSessionToken(token).catch(() => null) : null;
+  if (renewed) jar.set(SESSION_COOKIE, renewed.token, sessionCookieOptions(renewed.maxAge));
+}
+
 export async function destroySession(): Promise<void> {
   const jar = await cookies();
   jar.delete(SESSION_COOKIE);

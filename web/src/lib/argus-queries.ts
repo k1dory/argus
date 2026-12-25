@@ -933,6 +933,8 @@ export type EngineRule = {
   /** Инструкция к разбору (analyst.instruction) и её версия; у прежнего движка полей нет. */
   Instruction?: string;
   InstructionVersion?: string;
+  /** Почему инструкция из файла правила не применена; пусто или нет поля — всё в порядке. */
+  InstructionProblem?: string;
 };
 
 /** Заголовки запросов к движку: все ручки, кроме /healthz, требуют X-Argus-Token;
@@ -943,15 +945,28 @@ const engineAuth = (): Record<string, string> => ({
 });
 const engineHeaders = (): Record<string, string> => ({ "Content-Type": "application/json", ...engineAuth() });
 
-export async function engineRules(timeoutMs = ENGINE_TIMEOUT_MS): Promise<{ rules: EngineRule[]; health: Record<string, unknown> | null; error: string | null }> {
-  const base = engineBase();
+async function fetchEngineRules(timeoutMs: number): Promise<EngineRule[]> {
+  const r = await fetch(engineBase() + "/rules", { cache: "no-store", headers: engineAuth(), signal: AbortSignal.timeout(timeoutMs) });
+  if (!r.ok) throw new Error(`engine ${r.status}`);
+  return (await r.json()) as EngineRule[];
+}
+
+/** Только каталог правил, без /healthz: разбору инцидента состояние движка не нужно. */
+export async function engineRuleList(timeoutMs = ENGINE_TIMEOUT_MS): Promise<{ rules: EngineRule[]; error: string | null }> {
   try {
-    const [r, h] = await Promise.all([
-      fetch(base + "/rules", { cache: "no-store", headers: engineAuth(), signal: AbortSignal.timeout(timeoutMs) }),
-      fetch(base + "/healthz", { cache: "no-store", signal: AbortSignal.timeout(timeoutMs) }),
+    return { rules: await fetchEngineRules(timeoutMs), error: null };
+  } catch (err) {
+    return { rules: [], error: engineError("engine.rules", err) };
+  }
+}
+
+export async function engineRules(timeoutMs = ENGINE_TIMEOUT_MS): Promise<{ rules: EngineRule[]; health: Record<string, unknown> | null; error: string | null }> {
+  try {
+    const [rules, h] = await Promise.all([
+      fetchEngineRules(timeoutMs),
+      fetch(engineBase() + "/healthz", { cache: "no-store", signal: AbortSignal.timeout(timeoutMs) }),
     ]);
-    if (!r.ok) throw new Error(`engine ${r.status}`);
-    return { rules: (await r.json()) as EngineRule[], health: h.ok ? await h.json() : null, error: null };
+    return { rules, health: h.ok ? await h.json() : null, error: null };
   } catch (err) {
     return { rules: [], health: null, error: engineError("engine.rules", err) };
   }

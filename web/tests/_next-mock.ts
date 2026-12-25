@@ -183,6 +183,11 @@ export function installNextMocks(): Mocks {
   );
   inject(argusQueries, {
     ...delegate,
+    // Каталог без /healthz — из той же подмены engineRules.
+    engineRuleList: async () => {
+      const { rules, error } = await queries.engineRules();
+      return { rules, error };
+    },
     // Краткие строки консоли — тем же подменённым списком: тесты задают incidentsList.
     incidentBriefs: (filter: unknown) => queries.incidentsList(filter),
     IncidentWorkflowError: class IncidentWorkflowError extends Error {},

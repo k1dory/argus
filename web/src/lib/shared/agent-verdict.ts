@@ -36,8 +36,12 @@ export type AgentVerdictDoc = {
   missing: string[];
 };
 
-// Управляющие символы и смена направления письма: ими текст в карточке можно выдать за другой.
-const UNSAFE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/;
+// Управляющие символы и смена направления письма: ими текст в карточке можно выдать за
+// другой. Показываем их кодом — [U+202E], как argus-mcp, — а не отказываем: символ мог
+// прийти с именем из журнала, в профиле triage модель его не видит и исправить не может.
+const UNSAFE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g;
+const visible = (s: string): string =>
+  s.toWellFormed().replaceAll("\r\n", "\n").replace(UNSAFE, (c) => `[U+${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0")}]`);
 
 /** Разбор тела запроса: документ либо список ошибок «поле: что не так». */
 export function parseAgentVerdict(body: unknown): { doc: AgentVerdictDoc; problems?: undefined } | { doc?: undefined; problems: string[] } {
@@ -50,8 +54,7 @@ export function parseAgentVerdict(body: unknown): { doc: AgentVerdictDoc; proble
     const s = typeof v === "string" ? v.trim() : "";
     if (!s) problems.push(tr("{0}: нужен непустой текст", path));
     else if (s.length > max) problems.push(tr("{0}: не больше {1} символов", path, max));
-    else if (UNSAFE.test(s)) problems.push(tr("{0}: недопустимые управляющие символы", path));
-    return s;
+    return visible(s); // предел — по присланному тексту: код символа длиннее самого символа
   };
   const oneOf = <T extends string>(path: string, v: unknown, allowed: readonly T[]): T => {
     if (!allowed.includes(v as T)) problems.push(tr("{0}: одно из {1}", path, allowed.join(", ")));
@@ -67,13 +70,15 @@ export function parseAgentVerdict(body: unknown): { doc: AgentVerdictDoc; proble
   };
 
   const agent = b.agent === undefined ? "agent" : b.agent;
-  if (typeof agent !== "string" || !AGENT_NAME_RE.test(agent)) problems.push(tr("agent: латиница, цифры, . _ - (до 64)"));
+  const agentOk = typeof agent === "string" && AGENT_NAME_RE.test(agent);
+  if (!agentOk) problems.push(tr("agent: латиница, цифры, . _ - (до 64)"));
   const version = b.instruction_version ?? "";
-  if (typeof version !== "string" || !/^([0-9a-f]{12})?$/.test(version)) problems.push(tr("instruction_version: значение из get_instruction"));
+  const versionOk = typeof version === "string" && /^([0-9a-f]{12})?$/.test(version);
+  if (!versionOk) problems.push(tr("instruction_version: значение из get_instruction"));
   const doc: AgentVerdictDoc = {
-    agent: String(agent),
+    agent: agentOk ? agent : "",
     mode: oneOf("mode", b.mode ?? "live", TRIAGE_MODES),
-    instruction_version: String(version),
+    instruction_version: versionOk ? version : "",
     verdict: oneOf("verdict", b.verdict, Object.keys(AGENT_VERDICTS) as AgentVerdict[]),
     confidence: oneOf("confidence", b.confidence, Object.keys(AGENT_CONFIDENCE) as AgentConfidence[]),
     summary: text("summary", b.summary, LIMITS.summary),
@@ -134,7 +139,9 @@ export function assembleTrial(rows: TrialRow[]): TrialReport[] {
   const groups = new Map<string, TrialRow[]>();
   for (const r of rows) {
     const k = JSON.stringify([r.rule_id, r.instruction_version, r.agent]);
-    groups.set(k, [...(groups.get(k) ?? []), r]);
+    const group = groups.get(k);
+    if (group) group.push(r);
+    else groups.set(k, [r]);
   }
   const map: Record<string, string> = VERDICT_DISPOSITION;
   const out = [...groups.values()].map((list): TrialReport => {
@@ -143,13 +150,13 @@ export function assembleTrial(rows: TrialRow[]): TrialReport[] {
     const missed = wrong.filter((r) => r.disposition === "malicious");
     const threats = list.filter((r) => r.disposition === "malicious");
     const falseAlarms = wrong.filter((r) => map[r.verdict] === "malicious");
-    const rest = wrong.filter((r) => !missed.includes(r) && !falseAlarms.includes(r));
+    const rest = wrong.filter((r) => r.disposition !== "malicious" && map[r.verdict] !== "malicious");
     return {
       rule_id: list[0].rule_id, rule_title: list.find((r) => r.rule_title)?.rule_title ?? "",
       instruction_version: list[0].instruction_version, agent: list[0].agent,
       total: list.length, agreement: share(decided.length - wrong.length, decided.length),
       missed: missed.length, threats: threats.length,
-      undecided_threats: threats.filter((r) => !decided.includes(r)).length,
+      undecided_threats: threats.filter((r) => !Object.hasOwn(map, r.verdict)).length,
       false_alarms: falseAlarms.length, undetermined: list.length - decided.length,
       mistakes: [...missed, ...falseAlarms, ...rest].map((r) => ({ incident_id: r.incident_id, agent: r.verdict, human: r.disposition, summary: r.summary })),
     };
