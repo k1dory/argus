@@ -22,7 +22,7 @@ deploy: verify-images ## Прод: образы версии из реестра
 
 verify-images: ## Проверить подписи cosign образов версии (COSIGN_PUBKEY, ARGUS_IMAGE_PREFIX — из окружения или .env; пусто — предупреждение)
 	@set -e; \
-	envval() { sed -n "s/^$$1=//p" .env 2>/dev/null | head -n1 | sed -e "s/[[:space:]]*#.*$$//" -e "s/^[\"']//" -e "s/[\"']$$//"; }; \
+	envval() { sed -n "s/^$$1=//p" .env 2>/dev/null | tail -n1 | sed -e "s/[[:space:]]*#.*$$//" -e "s/^[\"']//" -e "s/[\"']$$//"; }; \
 	COSIGN_PUBKEY="$${COSIGN_PUBKEY:-$$(envval COSIGN_PUBKEY)}"; \
 	ARGUS_IMAGE_PREFIX="$${ARGUS_IMAGE_PREFIX:-$$(envval ARGUS_IMAGE_PREFIX)}"; \
 	if [ -z "$$COSIGN_PUBKEY" ]; then echo "verify-images: COSIGN_PUBKEY не задан — подписи не проверяются"; exit 0; fi; \

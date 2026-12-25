@@ -58,6 +58,7 @@ func restoreFixture(t *testing.T, option string) (string, string, error) {
 	}
 	write("scripts/restore.sh", src)
 	write("bin/docker", []byte(restoreDocker))
+	write("scripts/argus", []byte("#!/bin/sh\necho \"argus $*\" >>\"$TRACE\"\n"))
 	if option == "readonly" {
 		write("bin/flock", []byte("#!/bin/sh\nexit 0\n"))
 		// Воспроизводим невозможность создать файл блокировки даже под root.
@@ -137,10 +138,12 @@ func TestRestoreValidatedVolumes(t *testing.T) {
 			t.Fatalf("wrong restore ordering: %v\n%s\n%s", err, trace, out)
 		}
 		if option == "" {
-			if err != nil || !strings.Contains(after, "install") {
+			// Тома новые: установка должна узнать их и после docker compose down.
+			_, claimed, _ := strings.Cut(after, "install")
+			if err != nil || !strings.Contains(claimed, "argus claim") {
 				t.Fatalf("restore failed: %v\n%s\n%s", err, trace, out)
 			}
-		} else if err == nil || strings.Contains(trace, "install") {
+		} else if err == nil || strings.Contains(trace, "install") || strings.Contains(trace, "claim") {
 			t.Fatalf("must not install volumes if RESTORE fails: %v\n%s\n%s", err, trace, out)
 		}
 	}

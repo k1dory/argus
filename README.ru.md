@@ -97,7 +97,7 @@ detection:
 git clone https://github.com/k1dory/argus && cd argus
 git checkout "$(git describe --tags --abbrev=0)"
 ./scripts/argus init --no-up
-printf '%s\n' ARGUS_IMAGE_PREFIX=ghcr.io/k1dory/argus COSIGN_PUBKEY=./cosign.pub >>.env
+printf '%s\n' ARGUS_IMAGE_PREFIX=ghcr.io/k1dory/argus COSIGN_PUBKEY=./cosign.pub "APP_VERSION=$(cat VERSION)" >>.env
 # впишите в .env CONSOLE_HOST — имя, по которому будете открывать консоль
 make deploy
 ```

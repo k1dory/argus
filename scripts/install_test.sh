@@ -6,9 +6,11 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 root="$PWD"
 tmp="$(cd "$(mktemp -d)" && pwd -P)"
-trap 'rm -rf "$tmp"' EXIT
+export DOCKER_ID="install-test-$$"
+trap 'rm -rf "$tmp"; rm -f "/tmp/argus-$DOCKER_ID"-*.lock' EXIT
 mkdir -p "$tmp/bin" "$tmp/src/scripts"
 REAL_GIT="$(command -v git)"; REAL_AWK="$(command -v awk)"
+REAL_DOCKER="$(command -v docker || true)"
 export LOG="$tmp/log" SRC="$tmp/src" STATE="$tmp/state" REAL_GIT REAL_AWK
 echo 1.2.3 >"$SRC/VERSION"
 printf 'CONSOLE_HOST=argus.local\n#ARGUS_IMAGE_PREFIX=example\nARGUS_INTEGRATION_WAZUH=0\n' >"$SRC/.env.example"
@@ -31,9 +33,17 @@ export P_ENGINE P_COLLECTOR P_WEB P_CADDY P_UDP
 cat >"$tmp/bin/docker" <<'STUB'
 #!/bin/sh
 echo "docker $* APP_VERSION=${APP_VERSION:-}" >>"$LOG"
+# Барьер: пока есть файл hold (но не дольше 20 с), команда стоит на этом месте.
+hold() { if [ -e "$STATE/hold" ]; then : >"$STATE/held"; i=0; while [ -e "$STATE/hold" ] && [ $i -lt 200 ]; do /bin/sleep 0.1; i=$((i + 1)); done; fi; }
 show() { [ ! -f "$STATE/$1" ] || cat "$STATE/$1"; }
 case "$*" in
   info) exit "${DOCKER_DOWN:-0}" ;;
+  "info --format"*) echo "$DOCKER_ID" ;;
+  "volume inspect "*)
+    shift 4
+    for v; do echo "$v $(cat "$STATE/created-$v" 2>/dev/null || echo 2026-01-01T00:00:00Z)"; done ;;
+  "ps -q "*) echo running ;;   # quickstart выпуска: демо уже запущено, порты не проверять
+  "version "*) echo arm64 ;;
   "ps -a "*) show containers; exit "${PS_FAIL:-0}" ;;
   "ps "*) show published ;;
   "volume ls "*--filter*) show volumes_labelled; exit "${VOLUME_FAIL:-0}" ;;
@@ -54,7 +64,7 @@ JSON
   "compose port collector 8088") echo "127.0.0.1:$P_COLLECTOR" ;;
   "compose port web 3000") echo "127.0.0.1:$P_WEB" ;;
   "compose port caddy 8443") echo "0.0.0.0:$P_CADDY" ;;
-  "compose pull"*) exit "${PULL_FAIL:-0}" ;;
+  "compose pull"*) hold; exit "${PULL_FAIL:-0}" ;;
   "compose up"*) exit "${UP_FAIL:-0}" ;;
   *admin-password*) echo secret-pass ;;
 esac
@@ -73,6 +83,7 @@ cat >"$tmp/bin/curl" <<'STUB'
 #!/bin/sh
 for url; do :; done
 echo "curl $url" >>"$LOG"
+case "$*" in */ingest/events*) cat >/dev/null; echo '{"accepted":1}'; exit 0 ;; esac
 case "$url" in
   */releases/latest) printf 'https://github.com/k1dory/argus/releases/tag/v1.2.3'; exit 0 ;;
   */login) exit 0 ;;
@@ -87,6 +98,7 @@ cat >"$tmp/bin/awk" <<'STUB'
 for f in .env.tmp*; do [ ! -e "$f" ] || ls -l "$f" | cut -c1-10 >>"$STATE/modes"; done
 exec "$REAL_AWK" "$@"
 STUB
+printf '#!/bin/sh\necho "cosign $*" >>"$LOG"\n' >"$tmp/bin/cosign"
 chmod +x "$tmp/bin/"* "$SRC/scripts/argus"
 export PATH="$tmp/bin:$PATH" ARGUS_LANG=en ARGUS_WAIT=0
 unset ARGUS_REPO APP_VERSION COMPOSE_PROJECT_NAME COMPOSE_PROFILES CLICKHOUSE_PASSWORD
@@ -181,7 +193,7 @@ t_inside_argus() {
   refused --version v9.9.9 || fail "внутри ARGUS молча взята другая версия"
 }
 t_other_containers() {
-  fresh; mkdir "$work/first"; echo "dir=$work/first" >"$STATE/containers"
+  fresh; mkdir "$work/first"; echo "oneoff=False dir=$work/first" >"$STATE/containers"
   refused || fail "установка захватила контейнеры соседней"
   said "$work/first"; [ ! -e "$work/argus" ] || fail "каталог создан до проверки"
   # Код уже скачан: проверка обязана сработать и здесь.
@@ -194,13 +206,13 @@ t_other_containers() {
   cmp -s "$STATE/before" "$work/argus/.env" || fail ".env изменён до отказа"
   not_logged 'compose up' "контейнеры запущены"
   # Каталога больше нет, метки нет — всё равно не наше.
-  echo "dir=/no/such/dir" >"$STATE/containers"; refused || fail "захвачены контейнеры удалённого каталога"
-  echo "dir=" >"$STATE/containers"; refused || fail "захвачены контейнеры без каталога"
+  echo "oneoff=False dir=/no/such/dir" >"$STATE/containers"; refused || fail "захвачены контейнеры удалённого каталога"
+  echo "oneoff=False dir=" >"$STATE/containers"; refused || fail "захвачены контейнеры без каталога"
 }
 t_own_containers() {
   fresh; run || fail "установка не прошла"
   ln -s "$work/argus" "$work/link"
-  printf 'dir=%s\n' "$work/argus" "$work/link" >"$STATE/containers"; echo argus_data >"$STATE/volumes_labelled"
+  printf 'oneoff=False dir=%s\n' "$work/argus" "$work/link" >"$STATE/containers"; echo argus_data >"$STATE/volumes_labelled"
   run || fail "повтор над своей же установкой отклонён"
 }
 t_other_volumes() {
@@ -222,9 +234,61 @@ t_docker_unclear() {
   untouched "отказ compose config"
 }
 t_other_demo() {
-  fresh; mkdir "$work/first"; echo "dir=$work/first" >"$STATE/containers"
+  fresh; mkdir "$work/first"; echo "oneoff=False dir=$work/first" >"$STATE/containers"
   refused --demo || fail "демо захватило соседнее"
   said "$work/first"; not_logged 'argus quickstart' "демо запущено"
+}
+
+# Тома есть, контейнеров нет, .env есть: чьи это данные?
+t_volumes_with_env() {
+  # B настроен, но ещё не запускался; A остановлена через docker compose down.
+  fresh; cp -R "$SRC" "$work/argus"; cp "$SRC/.env.example" "$work/argus/.env"; cp "$work/argus/.env" "$STATE/before"
+  echo argus_clickhouse-data >"$STATE/volumes_labelled"
+  refused || fail "установка со своим .env захватила чужие тома"
+  said argus_clickhouse-data; said '--adopt'; not_logged 'compose up' "контейнеры запущены"
+  cmp -s "$STATE/before" "$work/argus/.env" || fail ".env изменён до отказа"
+  # Разовый контейнер из этого каталога ничего не доказывает.
+  echo "oneoff=True dir=$work/argus" >"$STATE/containers"
+  refused || fail "docker compose run принят за установку"
+  rm "$STATE/containers"
+  run --adopt || fail "--adopt не сработал"
+  # Отметка записана: дальше ключ не нужен, даже без контейнеров.
+  run || fail "своя установка после down не узнана"
+  # Тома пересозданы другой установкой.
+  echo 2026-02-02T00:00:00Z >"$STATE/created-argus_clickhouse-data"
+  refused || fail "пересозданный том принят за свой"
+  echo 2026-01-01T03:00:00+03:00 >"$STATE/created-argus_clickhouse-data"
+  run || fail "то же время в другом поясе принято за другой том"
+  # Рядом появился том, которого в отметке нет.
+  echo argus_new >>"$STATE/volumes_labelled"; refused || fail "незнакомый том не замечен"
+  echo "oneoff=False dir=/elsewhere" >"$STATE/containers"
+  refused --adopt || fail "--adopt отнимает контейнеры другого каталога"
+}
+t_marker_by_containers() {
+  fresh; cp -R "$SRC" "$work/argus"; cp "$SRC/.env.example" "$work/argus/.env"
+  echo argus_clickhouse-data >"$STATE/volumes_labelled"; echo "oneoff=False dir=$work/argus" >"$STATE/containers"
+  run || fail "старая установка с контейнерами не узнана"
+  rm "$STATE/containers"; run || fail "отметка не записана"
+}
+
+wait_held() {
+  for _ in $(seq 1 300); do [ ! -e "$STATE/held" ] || return 0; /bin/sleep 0.1; done
+  fail "первая установка не дошла до барьера"
+}
+t_concurrent_installs() {
+  fresh; first="$work"; mkdir "$work/other"; : >"$STATE/hold"
+  (cd "$first" && exec bash -s <"$root/install.sh" >"$STATE/first.out" 2>&1) & pid=$!
+  wait_held
+  work="$first/other"; refused || fail "вторая установка пошла одновременно с первой"
+  said 'another process'; [ ! -e "$work/argus" ] || fail "вторая успела скачать каталог"
+  work="$first"; cp "$work/argus/.env" "$STATE/before"
+  refused || fail "вторая установка в том же каталоге"
+  cmp -s "$STATE/before" "$work/argus/.env" || fail ".env изменён второй установкой"
+  # Процесс убит, а его docker ещё работает: замок держится.
+  kill -9 "$pid"; wait "$pid" 2>/dev/null || true
+  refused || fail "замок снят раньше, чем завершился docker"
+  rm "$STATE/hold"; /bin/sleep 1
+  run || fail "замок мёртвого процесса не снят"
 }
 
 # Находка 2: выбор модуля Wazuh — с настоящим scripts/argus.
@@ -237,7 +301,7 @@ t_wazuh_choice() {
   env_is 'ARGUS_INTEGRATION_WAZUH=1'; env_is 'COMPOSE_PROFILES=wazuh'
   sed -i.bak -e 's/^ARGUS_INTEGRATION_WAZUH=.*/ARGUS_INTEGRATION_WAZUH="1"/' -e 's/^COMPOSE_PROFILES=.*/COMPOSE_PROFILES=mcp,wazuh/' "$work/argus/.env"
   run || fail "повтор не прошёл"
-  env_is 'ARGUS_INTEGRATION_WAZUH=1'; env_is 'COMPOSE_PROFILES=mcp,wazuh'
+  env_is 'ARGUS_INTEGRATION_WAZUH="1"'; env_is 'COMPOSE_PROFILES=mcp,wazuh'
 }
 
 # Находка 22: готовность всех четырёх сервисов, ошибки pull и up.
@@ -289,12 +353,18 @@ t_version_saved() {
 }
 t_version_source_checkout() {
   fresh; cp -R "$SRC" "$work/argus"
-  (cd "$work/argus" && printf '.env\n' >.gitignore && "$REAL_GIT" init -q && "$REAL_GIT" add . &&
-    "$REAL_GIT" -c user.name=t -c user.email=t@example.org commit -qm 1 && "$REAL_GIT" tag v1.2.3 &&
-    "$REAL_GIT" -c user.name=t -c user.email=t@example.org commit -q --allow-empty -m 2)
-  run || fail "установка из рабочей копии не прошла"
-  if grep -q '^APP_VERSION=' "$work/argus/.env"; then fail "рабочая копия разработчика закреплена за выпуском"; fi
-  (cd "$work/argus" && "$REAL_GIT" checkout -q v1.2.3)
+  g() { "$REAL_GIT" -C "$work/argus" -c user.name=t -c user.email=t@example.org "$@"; }
+  printf '.env\n.argus-install\n' >"$work/argus/.gitignore"
+  g init -q; g add .; g commit -qm 1; g tag v1.2.3
+  not_pinned() {
+    run || fail "установка не прошла: $1"
+    if grep -q '^APP_VERSION=' "$work/argus/.env"; then fail "закреплена за выпуском: $1"; fi
+  }
+  not_pinned "ветка на теге"
+  g commit -q --allow-empty -m 2; not_pinned "ветка новее тега"
+  g checkout -q --detach; not_pinned "коммит новее тега"
+  g checkout -q v1.2.3; echo '# правка' >>"$work/argus/docker-compose.yml"; not_pinned "правки поверх тега"
+  g checkout -q -- docker-compose.yml
   run || fail "установка из копии на теге не прошла"
   env_is 'APP_VERSION=1.2.3'
 }
@@ -312,6 +382,72 @@ t_umask() {
   case "$(ls -ld "$work/argus")" in drwxr-xr-x*) ;; *) fail "каталог не прочтут контейнеры" ;; esac
   case "$(ls -l "$work/argus/docker-compose.yml")" in -rw-r--r--*) ;; *) fail "файлы не прочтут контейнеры" ;; esac
   case "$(ls -l "$work/argus/.env")" in -rw-------*) ;; *) fail ".env открыт" ;; esac
+}
+
+# install.sh раздаётся из main, а ставит последний выпуск: проверяем с настоящими файлами rc48.
+LEGACY=v1.0.0-rc48
+legacy() {
+  "$REAL_GIT" -C "$root" rev-parse -q --verify "refs/tags/$LEGACY^{commit}" >/dev/null || return 1
+  fresh; SRC="$tmp/legacy"; export SRC
+  [ -d "$SRC" ] || { mkdir "$SRC"; "$REAL_GIT" -C "$root" archive "$LEGACY" | tar -x -C "$SRC"; }
+}
+no_legacy() {
+  [ -z "${CI:-}" ] || fail "в CI нет тега $LEGACY"
+  echo "SKIP: нет тега $LEGACY (git fetch origin tag $LEGACY) — старый выпуск НЕ ПРОВЕРЕН" >&2
+}
+t_legacy_demo_modes() {
+  legacy || { no_legacy; return 0; }
+  run --demo --version "$LEGACY" || fail "демо $LEGACY не поставлено"
+  [ -s "$STATE/modes" ] || fail "права временного файла не проверены"
+  if grep -vq '^-rw-------' "$STATE/modes"; then fail "временный файл с секретами открыт: $(sort -u "$STATE/modes")"; fi
+  case "$(ls -l "$work/argus/docker-compose.yml")" in -rw-r--r--*) ;; *) fail "файлы не прочтут контейнеры" ;; esac
+  env_is APP_VERSION=1.0.0-rc48
+}
+t_legacy_wazuh_kept() {
+  legacy || { no_legacy; return 0; }
+  run --version "$LEGACY" || fail "$LEGACY не поставлен"
+  # Модуль выключен, но профиль и адрес менеджера заданы; одного секрета ещё нет.
+  sed -i.bak -e '/^#*COMPOSE_PROFILES=/d' -e '/^#*WAZUH_API_/d' -e '/^BACKUP_KEY=/d' "$work/argus/.env"
+  printf 'COMPOSE_PROFILES=mcp,wazuh\nWAZUH_API_URL=https://wazuh.example:55000\nWAZUH_API_PASSWORD=change-me\n' >>"$work/argus/.env"
+  cp "$work/argus/.env" "$STATE/before"
+  run || fail "повтор не прошёл"
+  [ -n "$(sed -n 's/^BACKUP_KEY=//p' "$work/argus/.env")" ] || fail "недостающий секрет не дописан"
+  grep -v '^BACKUP_KEY=' "$work/argus/.env" >"$STATE/after"
+  cmp -s "$STATE/before" "$STATE/after" || fail "init $LEGACY изменил настройки: $(diff "$STATE/before" "$STATE/after")"
+  [ -z "$(find "$work/argus" -name '.env.tmp*')" ] || fail "осталась временная копия"
+}
+# Команды из README с Makefile этого выпуска: версия должна попасть в .env.
+t_legacy_readme() {
+  legacy || { no_legacy; return 0; }
+  command -v make >/dev/null || { echo "SKIP: нет make" >&2; return 0; }
+  local readme repo="$STATE/repo"
+  cp -R "$SRC" "$repo"
+  (cd "$repo" && "$REAL_GIT" init -q && "$REAL_GIT" add -A -f && "$REAL_GIT" -c user.name=t -c user.email=t@example.org commit -qm 1 &&
+    "$REAL_GIT" -c user.name=t -c user.email=t@example.org tag -a -m 1 "$LEGACY")
+  for readme in README.md README.ru.md; do
+    work="$(mktemp -d "$tmp/work.XXXXXX")"
+    awk '/^## (Run it for real|В работу)/ { on = 1 } on && /^```$/ { exit } on && code { print } on && /^```sh/ { code = 1 }' "$root/$readme" >"$STATE/commands"
+    grep -q 'make deploy' "$STATE/commands" || fail "$readme: команды не найдены"
+    : >"$LOG"
+    out="$(cd "$work" && GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.file://$repo.insteadOf" GIT_CONFIG_VALUE_0=https://github.com/k1dory/argus \
+      bash -e "$STATE/commands" 2>&1 </dev/null)" || fail "$readme: команды не прошли"
+    logged "cosign verify --key ./cosign.pub ghcr.io/k1dory/argus/engine:1.0.0-rc48" "$readme: подпись не проверена"
+    env_is APP_VERSION=1.0.0-rc48
+    if [ -n "$REAL_DOCKER" ] && "$REAL_DOCKER" compose version >/dev/null 2>&1; then
+      out="$(cd "$work/argus" && "$REAL_DOCKER" compose --profile mcp config --images 2>&1)" || fail "$readme: compose config"
+      grep -qx 'ghcr.io/k1dory/argus/mcp:1.0.0-rc48' <<<"$out" || fail "$readme: простая команда compose берёт не те образы"
+      if grep -q ':dev$' <<<"$out"; then fail "$readme: простая команда compose ищет :dev"; fi
+    else echo "SKIP: нет docker compose — образы не сверены" >&2; fi
+  done
+}
+
+# Общий код лежит в двух файлах: install.sh запускают и без копии репозитория.
+t_shared_code() {
+  out=""; : >"$LOG"
+  sed -n '/^# >>> общий код/,/^# <<< общий код/p' install.sh >"$tmp/shared-a"
+  sed -n '/^# >>> общий код/,/^# <<< общий код/p' scripts/argus >"$tmp/shared-b"
+  [ -s "$tmp/shared-a" ] || fail "общий код не найден"
+  cmp -s "$tmp/shared-a" "$tmp/shared-b" || fail "общий код install.sh и scripts/argus разошёлся"
 }
 
 [ -x "$root/install.sh" ] || { echo "install.sh не исполняемый" >&2; exit 1; }

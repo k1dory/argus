@@ -8,7 +8,8 @@
 #   argus rules sigma [core|core+|core++|all]  → правила SigmaHQ в rules.d/sigma (обновить — та же команда)
 #   argus replay FILE.ndjson                   → залить события в коллектор
 #   argus status                               → здоровье сервисов
-#   argus upgrade vX.Y.Z [--yes]               → перейти на выпуск; сначала ./scripts/backup.sh
+#   argus upgrade vX.Y.Z [--yes] [--adopt]     → перейти на выпуск; сначала ./scripts/backup.sh
+#                                                (--adopt — тома прежней установки точно свои)
 # Модуль Wazuh (shipper, policyd, страницы «Управление»/SCA) включается
 # --with-wazuh: в .env пишутся ARGUS_INTEGRATION_WAZUH=1 и COMPOSE_PROFILES=wazuh;
 # без флага в терминале задаётся вопрос, не в терминале — модуль выключен.
@@ -16,7 +17,41 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-usage() { sed -n '2,14p' "$0"; exit 2; }
+usage() { sed -n '2,15p' "$0"; exit 2; }
+
+# comment_var — закомментировать строку KEY=… в .env (значение сохраняется для ручного включения).
+comment_var() {
+  if grep -qE "^$1=" .env; then
+    rewrite_env -v k="$1" '{ if (index($0, k "=") == 1) print "#" $0; else print }' .env
+  fi
+}
+
+# Язык новой установки: ARGUS_LANG из окружения, иначе язык системы.
+system_lang() { case "${ARGUS_LANG:-${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}}" in ru*) echo ru ;; *) echo en ;; esac; }
+# install_lang — язык этой установки: .env, а до первого запуска — язык системы.
+# Установка без ARGUS_LANG сделана до появления английского — она русская.
+install_lang() {
+  local cur; cur="$(env_get ARGUS_LANG)"
+  if [ "$cur" = ru ] || [ "$cur" = en ]; then echo "$cur"; elif [ -f .env ]; then echo ru; else system_lang; fi
+}
+# say РУССКИЙ АНГЛИЙСКИЙ — сообщение на языке установки ($lang).
+say() { if [ "${lang:-ru}" = en ]; then printf '%s\n' "$2"; else printf '%s\n' "$1"; fi; }
+die() { say "argus: $1" "argus: $2" >&2; exit 1; }
+
+# >>> общий код install.sh и scripts/argus: install.sh работает и без копии репозитория.
+# Правьте в обоих файлах одинаково — сверяет scripts/install_test.sh.
+
+docker_unclear() {
+  die "Docker не ответил на запрос; не зная, что уже установлено, продолжать нельзя. Ничего не изменено" \
+    "Docker did not answer a query; it is not safe to go on without knowing what is already installed. Nothing was changed"
+}
+
+# env_get KEY [FILE] — значение из .env без комментария и кавычек; при повторах — последнее, как у compose.
+env_get() {
+  [ -f "${2:-.env}" ] || return 0
+  sed -n "s/^$1=//p" "${2:-.env}" | tail -n 1 |
+    sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]#.*$//' -e 's/^#.*$//' -e 's/[[:space:]]*$//' -e "s/^[\"']//" -e "s/[\"']\$//"
+}
 
 # rewrite_env AWK… — прогнать .env через awk и заменить. Временный файл с секретами — сразу 0600 (mktemp).
 rewrite_env() {
@@ -27,43 +62,200 @@ rewrite_env() {
   return 1
 }
 
-# comment_var — закомментировать строку KEY=… в .env (значение сохраняется для ручного включения).
-comment_var() {
-  if grep -qE "^$1=" .env; then
-    rewrite_env -v k="$1" '{ if (index($0, k "=") == 1) print "#" $0; else print }' .env
-  fi
-}
-
-# set_var KEY VALUE — заменить KEY= в .env, иначе первую строку #KEY=, иначе дописать.
-# Значение идёт через окружение, а не argv: там бывают секреты.
+# set_var KEY VALUE — заменить действующую (последнюю) строку KEY= в .env, иначе первую #KEY=,
+# иначе дописать; остальные строки не меняются. Значение идёт через окружение, а не argv: там бывают секреты.
 set_var() {
   V="$2" rewrite_env -v k="$1" '
     BEGIN { v = ENVIRON["V"] }
-    NR == FNR { if (index($0, k "=") == 1) live = 1; next }
-    index($0, (live ? "" : "#") k "=") == 1 { if (!d) print k "=" v; else if (!live) print; d = 1; next }
+    NR == FNR { if (index($0, k "=") == 1) live = FNR; else if (!off && index($0, "#" k "=") == 1) off = FNR; next }
+    FNR == (live ? live : off) { print k "=" v; d = 1; next }
     { print }
     END { if (!d) print k "=" v }' .env .env
 }
 
-# env_get KEY — значение из .env без комментария и кавычек; при повторах — последнее, как у compose.
-env_get() {
-  sed -n "s/^$1=//p" .env | tail -1 | sed -e 's/[[:space:]]#.*$//' -e 's/^#.*$//' -e 's/[[:space:]]*$//' -e "s/^[\"']//" -e "s/[\"']\$//"
+# Итоговая конфигурация compose со всеми переопределениями: строки «project ИМЯ»,
+# «volume ИМЯ», «port ПРОТОКОЛ АДРЕС ПОРТ». До init секретов нет — подставляем заглушки.
+compose_info() {
+  local v vars=()
+  [ -f .env ] || set -- --env-file .env.example
+  while IFS= read -r v; do vars+=("$v=x"); done < <(grep -oE '\$\{[A-Z0-9_]+:\?' docker-compose.yml | tr -d '${:?' | sort -u)
+  env ${vars[@]+"${vars[@]}"} docker compose "$@" config --format json </dev/null | python3 -I -c '
+import json, sys
+c = json.load(sys.stdin)
+print("project", c["name"])
+for key, v in (c.get("volumes") or {}).items():
+    print("volume", (v or {}).get("name") or c["name"] + "_" + key)
+for s in c["services"].values():
+    for p in s.get("ports") or []:
+        first, _, last = str(p.get("published") or "").partition("-")
+        for n in range(int(first or 0), int(last or first or 0) + 1):
+            if n:
+                print("port", p.get("protocol") or "tcp", p.get("host_ip") or "0.0.0.0", n)'
 }
 
-# Язык новой установки: ARGUS_LANG из окружения, иначе язык системы.
-system_lang() { case "${ARGUS_LANG:-${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}}" in ru*) echo ru ;; *) echo en ;; esac; }
-# install_lang — язык этой установки: .env, а до первого запуска — язык системы.
-# Установка без ARGUS_LANG сделана до появления английского — она русская.
-install_lang() {
-  local cur; cur="$(sed -nE 's/^ARGUS_LANG=(ru|en).*/\1/p' .env 2>/dev/null | head -1 || true)"
-  if [ -n "$cur" ]; then echo "$cur"; elif [ -f .env ]; then echo ru; else system_lang; fi
+# read_compose — compose_info в переменные project, volumes и info.
+read_compose() {
+  local v
+  info="$(compose_info)" || die "docker compose не прочитал конфигурацию (сообщение выше). Ничего не изменено" \
+    "docker compose could not read the configuration (see the message above). Nothing was changed"
+  project="$(sed -n 's/^project //p' <<<"$info")"
+  volumes=()
+  while IFS= read -r v; do [ -z "$v" ] || volumes+=("$v"); done < <(sed -n 's/^volume //p' <<<"$info")
 }
-# say РУССКИЙ АНГЛИЙСКИЙ — сообщение на языке установки ($lang).
-say() { if [ "${lang:-ru}" = en ]; then printf '%s\n' "$2"; else printf '%s\n' "$1"; fi; }
+
+# take_lock PROJECT — одна установка или обновление проекта на один Docker. Замок ядра (flock через
+# python3: команды flock на macOS нет) держит открытый файл: он снимается сам, когда завершились этот
+# процесс и запущенный им docker, поэтому устаревшего замка не бывает. Файл не удаляется намеренно.
+locked=""
+take_lock() {
+  local id file fd rc=0
+  case " $locked " in *" $1 "*) return 0 ;; esac
+  id="$(docker info --format '{{.ID}}' </dev/null 2>/dev/null)" || id=""
+  file="/tmp/argus-$(printf '%s-%s' "$id" "$1" | tr -c 'A-Za-z0-9_.-' _).lock"
+  [ -e "$file" ] || (umask 022; set -C; : >"$file") 2>/dev/null || true
+  { [ -f "$file" ] && [ -r "$file" ]; } || die "нет доступа к файлу блокировки $file" "cannot use the lock file $file"
+  # Второй замок — если настоящее имя проекта отличается от имени каталога.
+  if [ -z "$locked" ]; then fd=9; exec 9<"$file"; else fd=8; exec 8<"$file"; fi
+  python3 -I -c '
+import fcntl, sys
+try:
+    fcntl.flock(int(sys.argv[1]), fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    sys.exit(3)' "$fd" || rc=$?
+  case "$rc" in
+    0) locked="$locked $1" ;;
+    3) die "проект «$1» сейчас устанавливает или обновляет другой процесс. Дождитесь его и повторите" \
+      "another process is installing or upgrading the project \"$1\". Wait for it to finish and try again" ;;
+    *) die "не удалось заблокировать $file" "could not lock $file" ;;
+  esac
+}
+
+# project_volumes PROJECT [VOLUME…] — существующие тома: с меткой проекта и названные в конфигурации.
+project_volumes() {
+  local label="$1" found all v
+  shift
+  found="$(docker volume ls -q --filter "label=com.docker.compose.project=$label" </dev/null)" || return 1
+  all="$(docker volume ls -q </dev/null)" || return 1
+  for v in "$@"; do
+    if grep -qxF -- "$v" <<<"$all"; then found="$found"$'\n'"$v"; fi
+  done
+  sed '/^$/d' <<<"$found" | sort -u
+}
+
+# volume_ids — имена томов из stdin → «volume ИМЯ ВРЕМЯ_СОЗДАНИЯ»: пересозданный том — уже другой.
+volume_ids() {
+  local v names=()
+  while IFS= read -r v; do [ -z "$v" ] || names+=("$v"); done
+  [ "${#names[@]}" -gt 0 ] || return 0
+  docker volume inspect --format '{{.Name}} {{.CreatedAt}}' "${names[@]}" </dev/null | python3 -I -c '
+import datetime, sys
+for line in sys.stdin:
+    name, _, at = line.strip().partition(" ")
+    try:
+        at = int(datetime.datetime.fromisoformat(at.replace("Z", "+00:00")).timestamp())
+    except ValueError:
+        pass
+    print("volume", name, at)'
+}
+
+# mark_owner PROJECT [VOLUME…] — записать в .argus-install, какие тома принадлежат этому каталогу.
+mark_owner() {
+  local found ids tmp
+  found="$(project_volumes "$@")" && ids="$(volume_ids <<<"$found")" && tmp="$(mktemp .argus-install.XXXXXX)" || return 1
+  if printf 'project %s\n%s\n' "$1" "$ids" >"$tmp" && mv -f "$tmp" .argus-install; then return 0; fi
+  rm -f "$tmp"
+  return 1
+}
+
+# check_owner DIR PROJECT [VOLUME…] — проект compose свободен или принадлежит DIR.
+# Имя проекта берётся из имени каталога: второй ./argus иначе пересоздал бы контейнеры
+# первого на его же томах, но с новыми паролями. Свои тома узнаём по контейнерам из этого
+# каталога, по отметке .argus-install или по ключу --adopt ($adopt). Здесь ничего не удаляется.
+check_owner() {
+  local target="$1" label="$2" rows row d real own=0 found ids missing
+  shift 2
+  rows="$(docker ps -a --filter "label=com.docker.compose.project=$label" \
+    --format 'oneoff={{.Label "com.docker.compose.oneoff"}} dir={{.Label "com.docker.compose.project.working_dir"}}' </dev/null)" || docker_unclear
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    d="${row#* dir=}"
+    real="$(cd "${d:-/nonexistent}" 2>/dev/null && pwd -P)" || real="$d"
+    if [ "$real" = "$target" ]; then
+      # Разовый docker compose run ничего не доказывает.
+      case "$row" in oneoff=True*) ;; *) own=1 ;; esac
+      continue
+    fi
+    d="${d:-?}"
+    if [ "${demo:-0}" = 1 ]; then
+      die "демо уже запущено из $d. Продолжайте там или удалите его: docker compose -p $label down -v" \
+        "the demo already runs from $d. Use it there, or remove it: docker compose -p $label down -v"
+    fi
+    die "проект compose «$label» уже занят установкой из $d, а не $target. Ничего не изменено.
+  Работать с ней: cd $d && docker compose ps
+  Отдельной установке нужен каталог с другим именем (install.sh --dir); порты не должны пересекаться
+  Если вы перенесли каталог сюда: docker compose -p $label down (без -v, данные останутся) и повторите с --adopt" \
+      "the compose project \"$label\" already belongs to the installation in $d, not $target. Nothing was changed.
+  To use that one: cd $d && docker compose ps
+  A separate installation needs a directory with a different name (install.sh --dir); the ports must not overlap
+  If you moved that directory here: docker compose -p $label down (without -v, the data stays), then try again with --adopt"
+  done <<<"$rows"
+  found="$(project_volumes "$label" "$@")" || docker_unclear
+  [ -n "$found" ] || return 0
+  if [ ! -f "$target/.env" ]; then
+    found="$(tr '\n' ' ' <<<"$found")"
+    if [ "${demo:-0}" = 1 ]; then
+      die "остались данные прежнего демо, а его .env в $target нет. Удалить их: docker compose -p $label down -v" \
+        "data from a previous demo is still here, but its .env is not in $target. Remove it: docker compose -p $label down -v"
+    fi
+    die "остались тома прежней установки «$label»: $found
+а файла .env с их паролями в $target нет. Ничего не изменено.
+  Продолжить прежнюю: запустите из её каталога или верните её .env в $target
+  Отдельной установке нужен каталог с другим именем (install.sh --dir)" \
+      "volumes of an earlier installation \"$label\" exist: $found
+but $target has no .env with their passwords. Nothing was changed.
+  To continue the earlier one: run this in its directory, or put its .env back into $target
+  A separate installation needs a directory with a different name (install.sh --dir)"
+  fi
+  if [ "$own" = 1 ] || [ "${adopt:-0}" = 1 ]; then return 0; fi
+  ids="$(volume_ids <<<"$found")" || docker_unclear
+  missing="$ids"
+  if [ -r "$target/.argus-install" ] && grep -qxF -- "project $label" "$target/.argus-install"; then
+    missing="$(grep -vxF -f "$target/.argus-install" <<<"$ids" || true)"
+  fi
+  [ -n "$missing" ] || return 0
+  missing="$(sed -e 's/^volume //' -e 's/ [^ ]*$//' <<<"$missing" | tr '\n' ' ')"
+  die "есть тома проекта «$label»: $missing
+но не видно, что они принадлежат установке в $target. Ничего не изменено.
+  Это её данные (установка старая, тома перенесены или восстановлены): повторите с --adopt
+  Данные другой установки: работайте из её каталога, а этой дайте другое имя (install.sh --dir)" \
+    "volumes of the project \"$label\" exist: $missing
+but nothing shows that they belong to the installation in $target. Nothing was changed.
+  If this is its data (an older installation, moved or restored volumes): try again with --adopt
+  If the data belongs to another installation: work from its directory, and give this one another name (install.sh --dir)"
+}
+
+# not_ready — через пробел сервисы, которые не отвечают на своём опубликованном порту.
+not_ready() {
+  local name port scheme path addr ip out=""
+  while read -r name port scheme path; do
+    addr="$(docker compose port "$name" "$port" </dev/null 2>/dev/null | head -n 1)" || addr=""
+    ip="${addr%:*}"; port="${addr##*:}"
+    case "$ip" in ""|0.0.0.0|::|"[::]") ip=127.0.0.1 ;; esac
+    if [ -z "$port" ] || ! curl -kfsS --noproxy '*' --max-time 3 --resolve "localhost:$port:$ip" \
+      -o /dev/null "$scheme://localhost:$port$path" </dev/null 2>/dev/null; then out="$out $name"; fi
+  done <<'TXT'
+engine 8090 http /healthz
+collector 8088 http /healthz
+web 3000 http /api/version
+caddy 8443 https /api/version
+TXT
+  printf '%s' "${out# }"
+}
+# <<< общий код
 
 # profiles_with NAME — текущий COMPOSE_PROFILES из .env плюс NAME (без дублей);
 # profiles_without NAME — без него. Печатают новый список через запятую.
-current_profiles() { grep -E '^COMPOSE_PROFILES=' .env | head -1 | cut -d= -f2- | sed 's/[[:space:]]*#.*$//' | tr -d '[:space:]' || true; }
+current_profiles() { env_get COMPOSE_PROFILES | tr -d '[:space:]'; }
 profiles_with() {
   local cur out="" p; cur="$(current_profiles)"
   IFS=, read -ra arr <<<"$cur"
@@ -86,7 +278,7 @@ profiles_without() {
 # user_rules_dir — каталог пользовательских правил: окружение, .env, ./rules.d.
 user_rules_dir() {
   local dir="${ARGUS_USER_RULES_DIR:-}"
-  if [ -z "$dir" ] && [ -f .env ]; then dir="$(grep -E '^ARGUS_USER_RULES_DIR=' .env | head -1 | cut -d= -f2- | sed 's/[[:space:]]*#.*$//' || true)"; fi
+  if [ -z "$dir" ]; then dir="$(env_get ARGUS_USER_RULES_DIR)"; fi
   dir="${dir:-./rules.d}"
   printf '%s' "${dir%/}"
 }
@@ -126,7 +318,7 @@ engine() {
 gen_secret() { openssl rand -hex 24; }
 ensure_secret() {
   local key="$1" val cur
-  cur=$(grep -E "^${key}=" .env | head -1 | cut -d= -f2- | sed 's/[[:space:]]*#.*$//' || true)
+  cur="$(env_get "$key")"
   case "$cur" in
     ""|change-me*) ;;
     *) return 0 ;;
@@ -177,24 +369,6 @@ with zipfile.ZipFile(sys.argv[1]) as z:
   say "rules sigma: $version, набор $set — $n правил в $root/sigma; движок подхватит их сам" "rules sigma: $version, set $set: $n rules in $root/sigma. The engine picks them up on its own"
 }
 
-# not_ready — через пробел сервисы, которые не отвечают на своём опубликованном порту.
-not_ready() {
-  local name port scheme path addr ip out=""
-  while read -r name port scheme path; do
-    addr="$(docker compose port "$name" "$port" </dev/null 2>/dev/null | head -1)" || addr=""
-    ip="${addr%:*}"; port="${addr##*:}"
-    case "$ip" in ""|0.0.0.0|::|"[::]") ip=127.0.0.1 ;; esac
-    if [ -z "$port" ] || ! curl -kfsS --noproxy '*' --max-time 3 --resolve "localhost:$port:$ip" \
-      -o /dev/null "$scheme://localhost:$port$path" </dev/null 2>/dev/null; then out="$out $name"; fi
-  done <<'TXT'
-engine 8090 http /healthz
-collector 8088 http /healthz
-web 3000 http /api/version
-caddy 8443 https /api/version
-TXT
-  printf '%s' "${out# }"
-}
-
 # older_than TAG VERSION — выпуск TAG старше VERSION. Непонятную версию (своя метка) не сравниваем.
 older_than() {
   python3 -I -c '
@@ -224,20 +398,35 @@ verify_signatures() {
   done <<<"$images"
 }
 
-# Всё, что можно отменить: контейнеры ещё прежние.
+# Пока контейнеры прежние, любой отказ или сигнал возвращает код и .env как были.
+undo_env="" undo_ref=""
+upgrade_undo() {
+  [ -n "$undo_env" ] || return 0
+  trap '' INT TERM HUP
+  mv -f "$undo_env" .env || say "argus: прежний .env — в $undo_env" "argus: the previous .env is in $undo_env" >&2
+  undo_env=""
+  if (umask 022; git checkout -q -f "$undo_ref" --); then
+    say "argus: код и .env возвращены, контейнеры не тронуты" "argus: the code and .env are restored, the containers were not touched" >&2
+  else
+    say "argus: вернуть прежний код не удалось: git checkout -f $undo_ref" "argus: could not restore the previous code: git checkout -f $undo_ref" >&2
+  fi
+}
+
 upgrade_prepare() {
   "$ROOT/scripts/argus" init --no-up </dev/null >/dev/null &&
     verify_signatures "$1" "$2" &&
-    docker compose pull --quiet </dev/null
+    docker compose pull --quiet </dev/null &&
+    set_var APP_VERSION "$APP_VERSION"
 }
 
 upgrade_stack() {
-  local tag="" yes=0 lang prefix key cur back dirty c answer down end depth=()
+  local tag="" yes=0 adopt=0 lang prefix key cur dirty c answer down end depth=() info project volumes
   lang="$(install_lang)"
   stop() { say "upgrade: $1" "upgrade: $2" >&2; exit 1; }
   while [ $# -gt 0 ]; do
     case "$1" in
       --yes) yes=1 ;;
+      --adopt) adopt=1 ;;
       -*) usage ;;
       *) [ -z "$tag" ] || usage; tag="$1" ;;
     esac
@@ -251,6 +440,11 @@ upgrade_stack() {
   [ -e .git ] || stop "это не копия репозитория git" "this is not a git checkout"
   [ "$(env_get ARGUS_QUICKSTART)" != 1 ] ||
     stop "это демо; удалите его и поставьте новое" "this is the demo; remove it and install a new one"
+  read_compose
+  take_lock "$project"
+  read_compose   # под замком: до него .env и код мог менять другой процесс
+  take_lock "$project"
+  check_owner "$(pwd -P)" "$project" ${volumes[@]+"${volumes[@]}"}
   prefix="${ARGUS_IMAGE_PREFIX:-$(env_get ARGUS_IMAGE_PREFIX)}"
   [ -n "$prefix" ] || stop "установка собрана из исходников (ARGUS_IMAGE_PREFIX пуст): git checkout $tag && make up" \
     "this installation is built from source (ARGUS_IMAGE_PREFIX is empty): git checkout $tag && make up"
@@ -271,7 +465,7 @@ Move them away (cmdb.yml and identities.yml: into your own files, with the paths
   done
   if ! git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
     if [ "$(git rev-parse --is-shallow-repository)" = true ]; then depth=(--depth 1); fi
-    git fetch -q ${depth[@]+"${depth[@]}"} origin "refs/tags/$tag:refs/tags/$tag" </dev/null ||
+    git -c gc.auto=0 -c maintenance.auto=false fetch -q ${depth[@]+"${depth[@]}"} origin "refs/tags/$tag:refs/tags/$tag" </dev/null ||
       stop "выпуск $tag не скачан" "could not download release $tag"
   fi
   [ "$(git show "$tag:VERSION")" = "${tag#v}" ] || stop "в $tag другая VERSION" "VERSION in $tag does not match the tag"
@@ -287,15 +481,19 @@ Database migrations cannot be undone: going back to the previous version needs t
     case "$answer" in y|Y|yes|YES|д|Д|да|Да) ;; *) exit 1 ;; esac
   fi
 
-  back="$(git symbolic-ref -q --short HEAD || git rev-parse HEAD)"
+  undo_ref="$(git symbolic-ref -q --short HEAD || git rev-parse HEAD)"
+  c="$(mktemp .env.tmp.XXXXXX)"
+  cp -p .env "$c"
+  undo_env="$c"
+  trap upgrade_undo EXIT
+  trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
   # umask: файлы копии читают контейнеры под другими пользователями.
   (umask 022; git checkout -q --detach "$tag" --) || stop "git checkout $tag не сработал" "git checkout $tag failed"
   APP_VERSION="${tag#v}"; export APP_VERSION
-  if ! upgrade_prepare "$key" "$prefix"; then
-    (umask 022; git checkout -q "$back" --) || stop "вернуть прежний код не удалось: git checkout $back" "could not restore the previous code: git checkout $back"
-    stop "образы $tag не получены; код возвращён, контейнеры не тронуты" "could not get the $tag images; the code is restored and the containers were not touched"
-  fi
-  set_var APP_VERSION "$APP_VERSION"
+  upgrade_prepare "$key" "$prefix" || stop "образы $tag не получены" "could not get the $tag images"
+  # Дальше назад нельзя: migrator меняет схему базы.
+  undo_env=""
+  rm -f "$c"
   # --force-recreate: контейнер держит прежний файл конфигурации, если git его заменил.
   docker compose up -d --no-build --force-recreate </dev/null ||
     stop "контейнеры не запустились: docker compose ps -a, docker compose logs migrator. После исправления повторите ту же команду" \
@@ -305,6 +503,10 @@ Database migrations cannot be undone: going back to the previous version needs t
     [ "$SECONDS" -lt "$end" ] || stop "не отвечают: $down. Смотрите docker compose logs $down" "not responding: $down. See docker compose logs $down"
     sleep 2
   done
+  read_compose
+  mark_owner "$project" ${volumes[@]+"${volumes[@]}"} ||
+    say "upgrade: не удалось записать .argus-install; после docker compose down понадобится --adopt" \
+      "upgrade: could not write .argus-install; after docker compose down you will need --adopt" >&2
   say "Готово: ARGUS $APP_VERSION" "Ready: ARGUS $APP_VERSION"
 }
 
@@ -341,7 +543,7 @@ case "${1:-}" in
     fi
     # Модуль Wazuh: флаг, иначе вопрос в терминале; уже включённый в .env не выключаем молча.
     if [ -z "$wazuh" ]; then
-      if grep -qE '^ARGUS_INTEGRATION_WAZUH=1' .env; then
+      if [ "$(env_get ARGUS_INTEGRATION_WAZUH)" = 1 ]; then
         wazuh=1
       elif [ -t 0 ] && [ -t 1 ]; then
         printf 'init: подключить модуль Wazuh (shipper alerts.json, policyd SCA, страницы «Управление»)? [y/N] '
@@ -360,10 +562,10 @@ case "${1:-}" in
       # а случайная строка выглядела бы как настоящий и молча давала бы 401.
       # Compose (policyd) требует непустое значение: оставляем заглушку change-me,
       # которую движок с включённым модулем не принимает (кроме ARGUS_DEV=1).
-      if ! grep -qE '^WAZUH_API_PASSWORD=.+' .env; then
+      if [ -z "$(env_get WAZUH_API_PASSWORD)" ]; then
         set_var WAZUH_API_PASSWORD change-me
       fi
-      if grep -qE '^WAZUH_API_PASSWORD=change-me' .env; then
+      if [[ $(env_get WAZUH_API_PASSWORD) == change-me* ]]; then
         echo "init: ВНИМАНИЕ — WAZUH_API_PASSWORD=change-me (заглушка): впишите пароль API менеджера Wazuh, иначе движок не стартует"
       fi
       echo "init: модуль Wazuh включён (ARGUS_INTEGRATION_WAZUH=1, COMPOSE_PROFILES=$(current_profiles)); укажите WAZUH_API_URL/WAZUH_API_PASSWORD и WAZUH_ALERTS_DIR"
@@ -374,7 +576,7 @@ case "${1:-}" in
       # Без модуля движку не нужны ни адрес менеджера, ни пароль: заглушка
       # change-me и WAZUH_API_URL закомментируются, чтобы не выглядеть настроенными.
       comment_var WAZUH_API_URL
-      if grep -qE '^WAZUH_API_PASSWORD=(change-me.*)?$' .env; then comment_var WAZUH_API_PASSWORD; fi
+      case "$(env_get WAZUH_API_PASSWORD)" in ""|change-me*) comment_var WAZUH_API_PASSWORD ;; esac
       echo "init: модуль Wazuh выключен (ARGUS_INTEGRATION_WAZUH=0, WAZUH_* не требуются); включить позже — ./scripts/argus init --with-wazuh --no-up"
     fi
     chmod 600 .env
@@ -517,7 +719,7 @@ Incidents show up within a minute. Remove everything: docker compose -p argus-de
     [ -n "${2:-}" ] || usage
     # Токен ингеста — из окружения или .env (стенд с ARGUS_DEV=1 пропускает без него).
     if [ -z "${ARGUS_INGEST_TOKEN:-}" ] && [ -f .env ]; then
-      ARGUS_INGEST_TOKEN=$(grep -E '^ARGUS_INGEST_TOKEN=' .env | head -1 | cut -d= -f2- || true)
+      ARGUS_INGEST_TOKEN="$(env_get ARGUS_INGEST_TOKEN)"
     fi
     url="${COLLECTOR_URL:-http://localhost:8088}"
     # REPLAY_REBASE=1 (по умолчанию): сдвинуть метки так, чтобы последнее
@@ -562,6 +764,13 @@ PY
   pin)
     # Для Makefile: версия в .env, чтобы и простые команды docker compose брали эти образы.
     if [ -n "${2:-}" ] && [ -f .env ]; then set_var APP_VERSION "$2"; fi
+    ;;
+  claim)
+    # Для restore.sh: тома пересозданы, их контейнеры запущены отсюда — обновить .argus-install.
+    lang="$(install_lang)"
+    read_compose
+    check_owner "$(pwd -P)" "$project" ${volumes[@]+"${volumes[@]}"}
+    mark_owner "$project" ${volumes[@]+"${volumes[@]}"}
     ;;
   status)
     # ClickHouse наружу не публикуется (сеть data — internal): его состояние — из compose ps.

@@ -6,7 +6,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 root="$PWD"
 tmp="$(cd "$(mktemp -d)" && pwd -P)"
-trap 'rm -rf "$tmp"' EXIT
+export DOCKER_ID="upgrade-test-$$"
+trap 'rm -rf "$tmp"; rm -f "/tmp/argus-$DOCKER_ID"-*.lock' EXIT
 mkdir -p "$tmp/bin" "$tmp/origin/scripts"
 REAL_AWK="$(command -v awk)"
 export LOG="$tmp/log" STATE="$tmp/state" REAL_AWK
@@ -16,7 +17,16 @@ echo "docker $* APP_VERSION=${APP_VERSION:-}" >>"$LOG"
 case "$*" in
   "compose config --images") printf '%s\n' "reg/argus/engine:$APP_VERSION" "reg/argus/web:$APP_VERSION" clickhouse/x:1 ;;
   "ps -q "*) echo running ;;   # демо уже запущено — quickstart не проверяет порты
-  "compose pull"*) exit "${PULL_FAIL:-0}" ;;
+  "info --format"*) echo "$DOCKER_ID" ;;
+  "ps -a "*) cat "$STATE/containers" 2>/dev/null || true ;;
+  "volume ls "*) cat "$STATE/volumes" 2>/dev/null || true ;;
+  "volume inspect "*)
+    shift 4
+    for v; do echo "$v $(cat "$STATE/created" 2>/dev/null || echo 2026-01-01T00:00:00Z)"; done ;;
+  *"config --format json") echo '{"name": "argus", "volumes": {"clickhouse-data": {"name": "argus_clickhouse-data"}}, "services": {}}' ;;
+  "compose pull"*)
+    if [ -e "$STATE/hold" ]; then : >"$STATE/held"; i=0; while [ -e "$STATE/hold" ] && [ $i -lt 200 ]; do sleep 0.1; i=$((i + 1)); done; fi
+    exit "${PULL_FAIL:-0}" ;;
   "compose up"*) exit "${UP_FAIL:-0}" ;;
   "compose port "*) echo "127.0.0.1:$4" ;;
 esac
@@ -45,7 +55,8 @@ commit() { git -c user.name=t -c user.email=t@example.org commit -qam "$1"; git 
   git init -q
   cp "$root/scripts/argus" scripts/argus
   printf 'CONSOLE_HOST=localhost\nCLICKHOUSE_PASSWORD=\nARGUS_INTEGRATION_WAZUH=0\n#APP_VERSION=\n' >.env.example
-  printf '.env\n.env.tmp*\n' >.gitignore
+  printf '.env\n.env.tmp*\n.argus-install*\n' >.gitignore
+  echo 'services: {}' >docker-compose.yml
   echo 'dev: {}' >cmdb.yml
   echo 1.0.0-rc9 >VERSION; git add .; commit v1.0.0-rc9
   echo 1.0.0-rc10 >VERSION; echo new >config; git add config; commit v1.0.0-rc10
@@ -91,7 +102,7 @@ t_upgrade() {
 t_backup_confirmed() {
   setup v1.0.0-rc9
   refused upgrade v1.0.0-rc10 || fail "обновление без подтверждения копии"
-  said ./scripts/backup.sh; version_is 1.0.0-rc9; not_logged 'compose' "контейнеры тронуты"
+  said ./scripts/backup.sh; version_is 1.0.0-rc9; not_logged 'compose pull' "контейнеры тронуты"
 }
 t_dirty() {
   setup v1.0.0-rc9; echo 'mine: {}' >"$work/cmdb.yml"
@@ -110,15 +121,82 @@ t_wrong_target() {
   refused upgrade v2.0.0 --yes || fail "принят тег с чужой VERSION"
   refused upgrade main --yes || fail "принята ветка"
   refused upgrade || fail "принят пустой тег"
-  version_is 1.0.0-rc9; not_logged 'compose' "контейнеры тронуты"
+  version_is 1.0.0-rc9; not_logged 'compose pull' "контейнеры тронуты"
   sed -i.bak '/^ARGUS_IMAGE_PREFIX=/d' "$work/.env"
   refused upgrade v1.0.0-rc10 --yes || fail "сборка из исходников обновлена образами"
   rm "$work/.env"; refused upgrade v1.0.0-rc10 --yes || fail "обновление без .env"
 }
 t_images_unavailable() {
   setup v1.0.0-rc9
+  # Повторы ключа и секрет, которого ещё нет: init нового выпуска меняет .env, отказ его возвращает.
+  sed -i.bak '/^BACKUP_KEY=/d' "$work/.env"; printf 'CLICKHOUSE_PASSWORD=\nCLICKHOUSE_PASSWORD=real\n' >>"$work/.env"
+  cp -p "$work/.env" "$STATE/before"
   if PULL_FAIL=1 argus upgrade v1.0.0-rc10 --yes; then fail "ошибка pull не замечена"; fi
+  cmp -s "$STATE/before" "$work/.env" || fail ".env изменён после отказа"
+  case "$(ls -l "$work/.env")" in -rw-------*) ;; *) fail ".env открыт" ;; esac
+  [ -z "$(find "$work" -name '.env.tmp*')" ] || fail "осталась копия .env"
   version_is 1.0.0-rc9; env_is APP_VERSION=1.0.0-rc9; not_logged 'compose up' "контейнеры тронуты"
+}
+t_duplicate_keys() {
+  setup v1.0.0-rc9
+  printf 'CLICKHOUSE_PASSWORD=\nCLICKHOUSE_PASSWORD=real # свой\n' >"$work/.env"
+  argus init --no-up || fail "init не прошёл"
+  [ "$(grep '^CLICKHOUSE_PASSWORD=' "$work/.env" | tail -1)" = 'CLICKHOUSE_PASSWORD=real # свой' ] || fail "действующий пароль потерян"
+  # Действующее значение пустое: меняется только оно, прежние строки на месте.
+  printf 'CLICKHOUSE_PASSWORD=first\nCLICKHOUSE_PASSWORD=\n' >"$work/.env"
+  argus init --no-up || fail "init не прошёл"
+  env_is CLICKHOUSE_PASSWORD=first
+  [ -n "$(grep '^CLICKHOUSE_PASSWORD=' "$work/.env" | tail -1 | cut -d= -f2)" ] || fail "пароль не создан"
+}
+t_foreign_installation() {
+  local kind
+  for kind in containers volumes; do
+    setup v1.0.0-rc9; mkdir -p "$STATE/first"
+    if [ "$kind" = containers ]; then echo "oneoff=False dir=$STATE/first" >"$STATE/containers"; else echo argus_clickhouse-data >"$STATE/volumes"; fi
+    cp "$work/.env" "$STATE/before"
+    refused upgrade v1.0.0-rc10 --yes || fail "обновление захватило чужие $kind"
+    if [ "$kind" = containers ]; then said "$STATE/first"; else said argus_clickhouse-data; said '--adopt'; fi
+    version_is 1.0.0-rc9; cmp -s "$STATE/before" "$work/.env" || fail ".env изменён"
+    not_logged 'compose pull' "скачаны образы"; not_logged 'compose up' "контейнеры тронуты"
+  done
+  if (cd "$work" && git rev-parse -q --verify refs/tags/v1.0.0-rc10 >/dev/null); then fail "git тронут до проверки"; fi
+  argus upgrade v1.0.0-rc10 --yes --adopt || fail "--adopt не сработал"
+  argus upgrade v1.0.0 --yes || fail "после обновления тома не узнаны"
+  # restore.sh: тома новые, ClickHouse запущен отсюда; после claim установку узнают и без контейнеров.
+  echo 2026-03-03T00:00:00Z >"$STATE/created"
+  refused claim || fail "claim без контейнеров"
+  echo "oneoff=False dir=$work" >"$STATE/containers"; argus claim || fail "claim не сработал"
+  rm "$STATE/containers"; argus upgrade v1.0.0 --yes || fail "после восстановления установка не узнана"
+}
+wait_held() {
+  for _ in $(seq 1 300); do [ ! -e "$STATE/held" ] || return 0; sleep 0.1; done
+  fail "первое обновление не дошло до барьера"
+}
+t_concurrent() {
+  setup v1.0.0-rc9; : >"$STATE/hold"
+  (cd "$work" && exec ./scripts/argus upgrade v1.0.0 --yes </dev/null >"$STATE/first.out" 2>&1) & pid=$!
+  wait_held
+  refused upgrade v1.0.0-rc10 --yes || fail "более старый выпуск ставится одновременно с новым"
+  said 'another process'; version_is 1.0.0
+  : >"$LOG"
+  if out="$(cd "$work" && bash -s <"$root/install.sh" 2>&1)"; then fail "install.sh пошёл во время обновления"; fi
+  said 'another process'; not_logged 'compose up' "контейнеры тронуты"
+  rm "$STATE/hold"; wait "$pid" || { out="$(cat "$STATE/first.out")"; fail "первое обновление не завершилось"; }
+  version_is 1.0.0; env_is APP_VERSION=1.0.0
+  refused upgrade v1.0.0-rc10 --yes || fail "после нового поставлен старый"; said 'going back needs a backup'
+}
+t_signal() {
+  local sig
+  for sig in TERM HUP; do
+    setup v1.0.0-rc9; cp "$work/.env" "$STATE/before"; : >"$STATE/hold"
+    (cd "$work" && exec ./scripts/argus upgrade v1.0.0-rc10 --yes </dev/null >"$STATE/first.out" 2>&1) & pid=$!
+    wait_held; version_is 1.0.0-rc10
+    kill -"$sig" "$pid"; rm "$STATE/hold"
+    if wait "$pid"; then fail "$sig не прервал обновление"; fi
+    version_is 1.0.0-rc9; cmp -s "$STATE/before" "$work/.env" || fail "$sig: .env не возвращён"
+    not_logged 'compose up' "$sig: контейнеры тронуты"
+    argus upgrade v1.0.0-rc10 --yes || fail "$sig: замок не снят"
+  done
 }
 t_signatures() {
   setup v1.0.0-rc9; echo 'COSIGN_PUBKEY=./cosign.pub' >>"$work/.env"
