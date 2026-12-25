@@ -1,10 +1,15 @@
 """Stands between the receiver and the agent: python3 supervisor.py <lock fd> <command>...
 
 Its stdin is a pipe held by the receiver. The pipe closes when the receiver wants the agent stopped and
-when the receiver dies, even from SIGKILL; either way the whole process group of the agent is ended
-here, by its parent, so its number cannot belong to anyone else yet. The lock is held until then: a new
-receiver takes it before it starts the same job again. The agent inherits the lock as well, in case the
-supervisor itself is killed."""
+when the receiver dies, even from SIGKILL; either way the process group of the agent is ended here. The
+lock of the job is held until then, and a new receiver does not touch the job before it gets the lock.
+The agent inherits the lock as well, in case the supervisor itself is killed.
+
+What this does not do: a process that leaves the group (setsid, a daemon) is not stopped, and one that
+closes the descriptor does not hold the lock. The standard library has no means against that. Claude Code
+as the manual starts it has no shell and does neither; another agent must not start daemons, or run the
+receiver under systemd, which ends everything in the control group of the unit."""
+import contextlib
 import os
 import select
 import signal
@@ -15,25 +20,21 @@ import time
 GRACE = 10  # seconds between SIGTERM and SIGKILL
 
 
+def ended(pid):
+    """Whether our child has ended, without collecting it: until it is collected, its number, which is the
+    number of the group as well, cannot be given to anyone else."""
+    if hasattr(os, "waitid"):
+        return os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+    with contextlib.closing(select.kqueue()) as q:  # macOS before Python 3.13
+        try:
+            return bool(q.control([select.kevent(pid, select.KQ_FILTER_PROC, select.KQ_EV_ADD, select.KQ_NOTE_EXIT)], 1, 0))
+        except ProcessLookupError:
+            return True
+
+
 def signal_group(pid, sig):
-    try:
+    with contextlib.suppress(ProcessLookupError, PermissionError):  # macOS: EPERM when only zombies are left
         os.killpg(pid, sig)
-        return True
-    except (ProcessLookupError, PermissionError):  # macOS: EPERM when only zombies are left
-        return False
-
-
-def end_group(agent, grace):
-    """Ask, wait, then kill."""
-    signal_group(agent.pid, signal.SIGTERM)
-    deadline = time.monotonic() + grace
-    while time.monotonic() < deadline:
-        agent.poll()
-        if not signal_group(agent.pid, 0):
-            break
-        time.sleep(0.05)
-    signal_group(agent.pid, signal.SIGKILL)
-    agent.wait()
 
 
 def main(argv):
@@ -50,11 +51,15 @@ def main(argv):
         agent = subprocess.Popen(command, stdin=subprocess.DEVNULL, start_new_session=True, pass_fds=(lock,))
     except OSError:
         return 127
-    while agent.poll() is None and not released(0.1):
+    while not ended(agent.pid) and not released(0.1):
         pass
-    if agent.returncode is None:
-        end_group(agent, GRACE)
-    signal_group(agent.pid, signal.SIGKILL)  # what the agent has left behind
+    if not ended(agent.pid):
+        signal_group(agent.pid, signal.SIGTERM)
+        deadline = time.monotonic() + GRACE
+        while not ended(agent.pid) and time.monotonic() < deadline:
+            time.sleep(0.05)
+    signal_group(agent.pid, signal.SIGKILL)  # the agent if it did not obey, and what it has left behind
+    agent.wait()  # only now: no more signals to this number
     if stopped or agent.returncode in (-signal.SIGTERM, 128 + signal.SIGTERM):
         # Somebody stops everything at once, as systemd does: for the receiver it is an interruption,
         # not the end of the investigation, and only a death by a signal tells it so.

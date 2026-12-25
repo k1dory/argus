@@ -2,6 +2,7 @@
 Streamable HTTP, a session, server-sent events, a warning line before the card."""
 import json
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
@@ -13,6 +14,8 @@ class FakeArgus(ThreadingHTTPServer):
         self.asked, self.hidden, self.missing = [], set(), set()
         self.tools = ["get_instruction", "get_incident"]
         self.sse, self.status, self.card, self.raw = True, None, {}, None
+        self.drip = None  # "headers" or "body": sent a byte at a time, never to the end
+        self.dropped = 0
         threading.Thread(target=self.serve_forever, daemon=True).start()
 
     def stop(self):
@@ -47,6 +50,16 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers["Authorization"] != "Bearer t0ken" or (m["method"] != "initialize" and self.headers["Mcp-Session-Id"] != "s1"):
             self.send_response(401)
             self.end_headers()
+            return
+        if s.drip and m["method"] == "tools/call":
+            self.connection.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: %s\r\n" % (b"text/event-stream" if s.sse else b"application/json")
+                                    + (b"\r\n" if s.drip == "body" else b"X-Slow: "))
+            try:
+                while True:
+                    self.connection.sendall(b" ")
+                    time.sleep(0.05)
+            except OSError:
+                s.dropped += 1
             return
         # A wrong status comes with a good body: the status alone must be enough to refuse.
         self.send_response(s.status or (200 if "id" in m else 202))

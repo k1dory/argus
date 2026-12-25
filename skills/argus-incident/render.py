@@ -4,23 +4,28 @@
     python3 render.py [--mcp-config mcp.json] report.json [каталог]
     python3 render.py --without-server report.json [каталог]
 
-Перед сборкой спрашивает у ARGUS каждый инцидент отчёта: пока идёт слепой разбор или ответа нет,
-отчёт не собирается, рядом остаётся STATUS.txt с командой на потом. --without-server — для человека
-в терминале, у которого нет доступа к argus-mcp: он сам подтверждает, что инциденты закрыты.
+Каждый запуск создаёт в каталоге новый подкаталог с временем в имени и больше его не меняет, а ссылка
+current указывает на самый новый. Прежние отчёты остаются как есть.
+
+Перед сборкой спрашивает у ARGUS каждый инцидент, номер которого есть в отчёте: пока идёт слепой разбор
+или ответа нет, вместо отчёта — STATUS.txt с командой на потом. --without-server — для человека в
+терминале, у которого нет доступа к argus-mcp: он сам подтверждает, что инциденты закрыты.
 Коды выхода: 0 — готово, 1 — report.json отклонён, 2 — неверный вызов, 3 — ждём, 4 — ошибка диска.
 
 Только стандартная библиотека. Значения из журналов пишет в том числе атакующий,
 поэтому любая строка экранируется здесь, а не там, где отчёт составляли.
 """
 import argparse
-import contextlib
+import fcntl
 import html
 import json
 import os
 import re
 import shlex
+import shutil
 import sys
-import tempfile
+import time
+import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -67,8 +72,10 @@ L = {
 CONTROL = re.compile("[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff\ud800-\udfff]")
 
 
-DOCS = ("incident.html", "postmortem.md")
 MAX_REPORT = 4 * 1024 * 1024
+RUN = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}-[0-9]{2}-[0-9]{2}\.[0-9]{9}Z(\.built)?")
+# Номер инцидента в любом написании: inc-007, INC 7, INC_7, с любым тире.
+MENTION = re.compile(r"(?<![^\W\d_])INC[\s_\-\u2010-\u2015\u2212]{0,3}0*([0-9]+)", re.I)
 
 
 class Bad(Exception):
@@ -467,74 +474,140 @@ def to_md(r):
     return "\n".join(o) + "\n"
 
 
-# ---------------------------------------------------------------- файлы
-
-def write(path, body):
-    """Целиком или никак: оборванная запись не выглядит готовым отчётом."""
-    fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=path.parent)  # права 0600
-    try:
-        with os.fdopen(fd, "wb") as f:
-            f.write(body)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, path)
-    except BaseException:
-        os.unlink(tmp)
-        raise
-
-
-def set_status(out, text):
-    write(out / "STATUS.txt", (text + "\n").encode("utf-8"))
-
-
-def retire(out, names=DOCS):
-    """Прежний отчёт — в previous/: после неудачного разбора он не должен выглядеть свежим."""
-    old = [n for n in names if os.path.lexists(out / n)]
-    if not old:
-        return
-    prev = out / "previous"
-    prev.mkdir(mode=0o700, exist_ok=True)
-    for n in names:
-        if n in old:
-            os.replace(out / n, prev / n)
-        elif os.path.lexists(prev / n):
-            os.unlink(prev / n)  # в previous/ лежит один прогон, а не смесь двух
-
-
-def discard(out):
-    """Убрать то, что успел записать неудачный запуск."""
-    for n in DOCS:
-        (out / n).unlink(missing_ok=True)
-
+# ---------------------------------------------------------------- сборка
 
 def parse(raw):
+    """Проверенный отчёт и номера всех инцидентов из любого его текста."""
     if len(raw) > MAX_REPORT:
         raise Bad(f"report: at most {MAX_REPORT} bytes")
     try:
-        return load(json.loads(raw.decode("utf-8")))
+        # Целых чисел в схеме нет, а разбор очень длинного целого в старых версиях Python занимает минуты.
+        d = json.loads(raw.decode("utf-8"), parse_int=float)
+        return load(d), mentioned(d)
     except RecursionError:
         raise Bad("report: nested too deeply") from None
 
 
-def later(src, out, config, incident):
-    """Команда, которой человек соберёт отчёт позже. Проверку она повторяет."""
+def mentioned(d):
+    left, found = [d], {}
+    while left:
+        x = left.pop()
+        if isinstance(x, dict):
+            left += [*x, *x.values()]
+        elif isinstance(x, list):
+            left += x
+        elif isinstance(x, str):
+            # Полноширинные цифры и невидимые символы человек прочтёт как обычный номер.
+            for text in (x, unicodedata.normalize("NFKC", x)):
+                for gap in ("", " "):
+                    found.update({f"INC-{int(n)}": 1 for n in MENTION.findall(CONTROL.sub(gap, text)) if len(n) <= 12})
+    return sorted(found)
+
+
+def build(raw, ask, incident, again):
+    """Код выхода, файлы прогона и пояснение для терминала. again — команда, которая повторит сборку."""
+    try:
+        r, ids = parse(raw)
+        if incident and incident not in r["incidents"]:
+            raise Bad(f"incidents: {incident} is missing")
+        docs = {"incident.html": to_html(r).encode("utf-8"), "postmortem.md": to_md(r).encode("utf-8")}
+    except Exception as err:  # повтор ничего не изменит: тот же файл даст ту же ошибку
+        why = str(err) if isinstance(err, (Bad, ValueError)) else type(err).__name__
+        if len(raw) > MAX_REPORT:
+            return 1, status("No report: report.json is too large."), why
+        return 1, {"report.json": raw, **status(f"No report: report.json was rejected. To see why, run\n\n    {again}")}, f"report.json rejected:\n{why}"
+    why = ask(ids)
+    if why:
+        return 3, {"report.json": raw, **status(
+            f"The report is not built: {why}.\n"
+            "report.json holds the agent's answer, do not open it before the incident is closed.\n"
+            f"Then run (ARGUS_MCP_TOKEN must be set):\n\n    {again}")}, f"report not built: {why}"
+    return 0, {"report.json": raw, **docs}, ""
+
+
+def status(text):
+    return {"STATUS.txt": (text + "\n\nEarlier reports, if any, are in the directories next to this one.\n").encode("utf-8")}
+
+
+# ---------------------------------------------------------------- файлы
+
+def there(path):
+    """os.path.lexists отвечает «нет» и при ошибке диска, а это не одно и то же."""
+    try:
+        os.lstat(path)
+        return True
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+
+
+def fsync_dir(path):
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def make_dirs(path):
+    new = [p for p in path.parents if not there(p)]
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    for p in (path, *new):
+        fsync_dir(p.parent)
+
+
+def run_name(ns):
+    """Имя прогона: порядок имён — порядок по времени."""
+    return f"{datetime.fromtimestamp(ns // 10**9, timezone.utc):%Y-%m-%dT%H-%M-%S}.{ns % 10**9:09d}Z"
+
+
+def publish(out, run, make):
+    """Прогон появляется в каталоге целиком, одним переименованием, и больше не меняется; затем current
+    переходит на него, но не назад. После ошибки или обрыва вызывается ещё раз с тем же именем.
+    make() отдаёт файлы и нужен, только если прогона ещё нет."""
+    final, staging, link = out / run, out / f".new-{run}", out / f".link-{run}"
+    files = None if there(final) else make()
+    make_dirs(out)
+    lock = os.open(out, os.O_RDONLY)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)  # команду из STATUS.txt могут запустить одновременно с приёмником
+        if files is not None and not there(final):
+            shutil.rmtree(staging, ignore_errors=True)  # остаток оборванной попытки
+            staging.mkdir(mode=0o700)
+            for name, body in files.items():
+                with open(os.open(staging / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as f:
+                    f.write(body)
+                    f.flush()
+                    os.fsync(f.fileno())
+            fsync_dir(staging)
+            os.rename(staging, final)
+        os.fsync(lock)
+        shown = os.readlink(out / "current") if there(out / "current") else ""
+        if not RUN.fullmatch(shown) or shown < run:
+            link.unlink(missing_ok=True)
+            os.symlink(run, link)
+            os.replace(link, out / "current")
+        os.fsync(lock)
+    finally:
+        os.close(lock)
+
+
+def command(config, incident, src):
+    """Команда, которой человек соберёт отчёт позже. ARGUS она спросит заново."""
     words = ["python3", Path(__file__).resolve(), "--mcp-config", Path(config).expanduser().resolve()]
     words += ["--incident", incident] if incident else []
-    return " ".join(shlex.quote(str(x)) for x in (*words, Path(src).resolve(), Path(out).resolve()))
+    return " ".join(shlex.quote(str(x)) for x in (*words, src))
 
 
-def set_waiting(src, out, config, incident, why):
-    set_status(out, f"The report is not built: {why}.\n"
-                    f"{Path(src).name} holds the agent's answer, do not open it before the incident is closed.\n"
-                    f"Then run (ARGUS_MCP_TOKEN must be set):\n\n    {later(src, out, config, incident)}")
+class Usage(Exception):
+    pass
 
 
-def confirmed(incidents):
+def person(incidents):
     """Подтвердить может человек в терминале. У агента и у скрипта терминала нет."""
     if not sys.stdin.isatty():
-        print("--without-server: run it yourself in a terminal", file=sys.stderr)
-        return False
-    return input(f"Are {', '.join(incidents)} closed in ARGUS, or not in blind review? Type yes: ").strip() == "yes"
+        raise Usage("--without-server: run it yourself in a terminal")
+    if input(f"Are {', '.join(incidents)} closed in ARGUS, or not in blind review? Type yes: ").strip() != "yes":
+        raise Usage("not confirmed")
 
 
 def main(argv):
@@ -545,46 +618,34 @@ def main(argv):
     p.add_argument("report", type=Path)
     p.add_argument("out", type=Path, nargs="?")
     a = p.parse_args(argv[1:])
-    src, out = a.report, a.out or a.report.parent
+    src = a.report.resolve()
+    # report.json отложенного прогона: отчёт встанет сразу за ним, а не впереди более новых.
+    old = RUN.fullmatch(src.parent.name) and not a.out
+    out = src.parent.parent if old else (a.out or src.parent).resolve()
+    run = src.parent.name.replace(".built", "") + ".built" if old else run_name(time.time_ns())
+    ask = person if a.without_server else lambda ids: blind.why_wait(ids, a.mcp_config)
     try:
-        with open(src, "rb") as f:
-            raw = f.read(MAX_REPORT + 1)
-        out.mkdir(parents=True, exist_ok=True)
-        retire(out)
+        if not (old and there(out / run)):
+            with open(src, "rb") as f:
+                raw = f.read(MAX_REPORT + 1)
+            code, files, why = build(raw, ask, a.incident, command(a.mcp_config, a.incident, out / run / "report.json" if not old else src))
+            if code:
+                print(why, file=sys.stderr)
+            if code and old:  # STATUS.txt об этом уже есть
+                return code
+            publish(out, run, lambda: files)
+        else:
+            code = 0
+            publish(out, run, dict)
+    except Usage as err:
+        print(err, file=sys.stderr)
+        return 2
     except OSError as err:
         print(f"report not built: {err}", file=sys.stderr)
         return 4
-    try:
-        r = parse(raw)
-        if a.incident and a.incident not in r["incidents"]:
-            raise Bad(f"incidents: {a.incident} is missing")
-    except (ValueError, Bad) as err:
-        print(f"report.json rejected:\n{err}", file=sys.stderr)
-        return 1
-    ids = list(dict.fromkeys(r["incidents"]))
-    if a.without_server:
-        if not confirmed(ids):
-            return 2
-        why = None
-    else:
-        why = blind.why_wait(ids, a.mcp_config)
-    try:
-        if why:
-            set_waiting(src, out, a.mcp_config, a.incident, why)
-            print(f"report not built: {why}. See {out / 'STATUS.txt'}")
-            return 3
-        docs = (to_html(r).encode("utf-8"), to_md(r).encode("utf-8"))
-        for name, body in zip(DOCS, docs):
-            write(out / name, body)
-        (out / "STATUS.txt").unlink(missing_ok=True)
-    except OSError as err:
-        print(f"report not built: {err}", file=sys.stderr)
-        with contextlib.suppress(OSError):
-            discard(out)
-        return 4
-    for name in DOCS:
-        print(out / name)
-    return 0
+    for x in sorted((out / run).iterdir()):
+        print(x)
+    return code
 
 
 if __name__ == "__main__":

@@ -154,8 +154,8 @@ class Commands(unittest.TestCase):
         self.assertIn("no --restricted; no --strict-mcp-config", text)
         self.assertEqual(post(self.addr, hook()), 202)
         self.assertIn("docs/manual.md", self.said("the agent left no report.json").split("the agent left")[1])
-        status = self.home / "argus-agent/argus-reports/INC-7/STATUS.txt"
-        until(lambda: "docs/manual.md" in status.read_text(encoding="utf-8"))
+        status = self.home / "argus-agent/argus-reports/INC-7/current/STATUS.txt"
+        until(lambda: status.exists() and "docs/manual.md" in status.read_text(encoding="utf-8"))
 
     def test_opt_out_needs_the_exact_value(self):
         self.assertNotEqual(self.real_receiver(RC48, ARGUS_ALLOW_UNSAFE_AGENT_COMMAND="0").wait(20), 0)

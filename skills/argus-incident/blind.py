@@ -1,11 +1,18 @@
 """Asks ARGUS whether a report may be shown. In a blind review a person must answer before seeing the
 agent's verdict, and the agent's own word is not enough for that. A minimal MCP client over HTTP:
-no redirects, a deadline, a size cap, standard library only."""
+no redirects, a deadline, a size cap, standard library only.
+
+The purpose is not to influence the person who decides, not to keep a secret from the owner of the machine:
+report.json lies there in the open. A report that describes another incident without its number is not noticed."""
+import contextlib
 import http.client
 import json
 import os
+import queue
 import re
+import socket
 import ssl
+import threading
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -43,22 +50,36 @@ def load_config(path):
 class Client:
     def __init__(self, url, headers):
         self.url, self.headers, self.id = urlsplit(url), dict(headers), 0
-        self.deadline = time.monotonic() + SECONDS
+        self.deadline, self.sock = time.monotonic() + SECONDS, None
         if self.url.scheme not in ("http", "https") or not self.url.hostname:
             raise Unknown("the url of argus-mcp is not http or https")
 
-    def connect(self):
+    def left(self):
         left = self.deadline - time.monotonic()
         if left <= 0:
             raise Unknown("argus-mcp answers too slowly")
-        host, port = self.url.hostname, self.url.port
-        if self.url.scheme == "http":
-            return http.client.HTTPConnection(host, port, timeout=left)
-        ctx = ssl.create_default_context()
-        ctx.verify_flags &= ~getattr(ssl, "VERIFY_X509_STRICT", 0)  # as Claude Code does
-        if os.environ.get("NODE_EXTRA_CA_CERTS"):  # the same variable that makes Claude Code trust ARGUS
-            ctx.load_verify_locations(os.environ["NODE_EXTRA_CA_CERTS"])
-        return http.client.HTTPSConnection(host, port, timeout=left, context=ctx)
+        return left
+
+    def cut(self):
+        """From another thread: whatever the connection waits for ends now."""
+        if self.sock:
+            with contextlib.suppress(OSError):
+                socket.socket.shutdown(self.sock, socket.SHUT_RDWR)
+
+    def connect(self):
+        tls = self.url.scheme == "https"
+        c = (http.client.HTTPSConnection if tls else http.client.HTTPConnection)(self.url.hostname, self.url.port, timeout=self.left())
+        c.sock = self.sock = socket.create_connection((c.host, c.port), self.left())
+        if tls:
+            ctx = ssl.create_default_context()
+            ctx.verify_flags &= ~getattr(ssl, "VERIFY_X509_STRICT", 0)  # as Claude Code does
+            if os.environ.get("NODE_EXTRA_CA_CERTS"):  # the same variable that makes Claude Code trust ARGUS
+                ctx.load_verify_locations(os.environ["NODE_EXTRA_CA_CERTS"])
+            c.sock = self.sock = ctx.wrap_socket(self.sock, server_hostname=c.host, do_handshake_on_connect=False)
+        self.left()  # cut() may have come before there was anything to cut
+        if tls:
+            self.sock.do_handshake()
+        return c
 
     def send(self, message):
         """One JSON-RPC message; the answer with its id, or None for a notification."""
@@ -94,8 +115,6 @@ class Client:
             line = r.readline(MAX_ANSWER + 1)
             size += len(line)
             self.capped(line, size)
-            if time.monotonic() > self.deadline:
-                raise Unknown("argus-mcp answers too slowly")
             if line.startswith(b"data:"):
                 data.append(line[5:].strip())
             elif not line.strip() and data:
@@ -153,19 +172,42 @@ class Client:
         return card.get("verdict_hidden", False) is not False
 
 
+def ask(client, incidents):
+    try:
+        client.start()
+        for x in incidents:
+            if client.hidden(x):
+                return f"{x} is in blind review, a person has not decided yet"
+        return None
+    except Exception as err:
+        return unsure(err if isinstance(err, Unknown) else type(err).__name__)
+
+
+def unsure(why):
+    return f"cannot make sure that there is no blind review: {why}"
+
+
 def why_wait(incidents, config):
     """None if every incident may be shown, otherwise the reason to wait."""
     try:
         client = Client(*load_config(config or DEFAULT_CONFIG))
-        try:
-            client.start()
-            for x in incidents:
-                if client.hidden(x):
-                    return f"{x} is in blind review, a person has not decided yet"
-        finally:
-            client.close()
-    except Unknown as err:
-        return f"cannot make sure that there is no blind review: {err}"
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError, http.client.HTTPException) as err:
-        return f"cannot make sure that there is no blind review: {type(err).__name__}"
-    return None
+    except (Unknown, ValueError) as err:
+        return unsure(err if isinstance(err, Unknown) else "the url of argus-mcp is not valid")
+    # Timeouts of a socket limit one read, not a server that sends a byte at a time, and nothing limits a
+    # name lookup. So the talk goes on in its own thread, and here is the clock.
+    answers = queue.Queue()
+
+    def talk():
+        answers.put(ask(client, incidents))
+        client.close()
+    thread = threading.Thread(target=talk, daemon=True)
+    thread.start()
+    try:
+        answer = answers.get(timeout=SECONDS)
+        client.left()  # an answer that came too late is no answer
+        thread.join(min(1, client.left()))
+        return answer
+    except (queue.Empty, Unknown):
+        return unsure("argus-mcp answers too slowly")
+    finally:
+        client.cut()

@@ -10,6 +10,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 from html.parser import HTMLParser
@@ -157,24 +158,107 @@ class Files(unittest.TestCase):
         self.output = out.getvalue() + err.getvalue()
         return code
 
+    def runs(self):
+        return sorted(x.name for x in self.dir.iterdir() if x.is_dir() and not x.is_symlink())
+
     def names(self):
-        return sorted(x.name for x in self.dir.iterdir())
+        """What a person sees behind the link; every run is complete and nothing else is left."""
+        self.assertEqual([x.name for x in self.dir.iterdir() if x.name.startswith(".")], [])
+        self.assertEqual(os.readlink(self.dir / "current"), self.runs()[-1])
+        return sorted(x.name for x in (self.dir / "current").iterdir())
 
     def test_blind_review_waits_for_the_human(self):
         self.argus.hidden = {"INC-3"}  # one of the two
         self.assertEqual(self.run_main(title="Secret title"), 3)
         self.assertEqual(self.names(), ["STATUS.txt", "report.json"])
-        status = (self.dir / "STATUS.txt").read_text()
+        status = (self.dir / "current/STATUS.txt").read_text()
         self.assertIn("INC-3 is in blind review", status)
         for secret in ("true_positive", "Threat", "Secret title", EXAMPLE["summary"]):
             self.assertNotIn(secret, self.output + status)
         command = shlex.split(next(x for x in status.splitlines() if "render.py" in x))
-        with contextlib.redirect_stdout(io.StringIO()):
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(render.main(command[1:]), 3)  # the later command asks again
+            self.assertEqual(len(self.runs()), 1)
             self.argus.hidden = set()
-            self.assertEqual(render.main(command[1:]), 0)
+            for _ in range(2):  # and may be repeated
+                self.assertEqual(render.main(command[1:]), 0)
         self.assertEqual(self.names(), ["incident.html", "postmortem.md", "report.json"])
-        self.assertEqual(self.argus.asked[-2:], ["INC-2", "INC-3"])
+        self.assertEqual((len(self.runs()), self.argus.asked[-2:]), (2, ["INC-2", "INC-3"]))
+
+    def test_report_built_later_does_not_hide_a_newer_one(self):
+        self.argus.hidden = {"INC-3"}
+        self.assertEqual(self.run_main(title="First"), 3)
+        command = shlex.split(next(x for x in (self.dir / "current/STATUS.txt").read_text().splitlines() if "render.py" in x))
+        self.argus.hidden = set()
+        self.assertEqual(self.run_main(title="Second"), 0)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(render.main(command[1:]), 0)
+        self.assertEqual(len(self.runs()), 3)
+        self.assertIn("Second", (self.dir / "current/incident.html").read_text(encoding="utf-8"))
+        self.assertIn("First", (self.dir / self.runs()[1] / "incident.html").read_text(encoding="utf-8"))
+
+    def test_incidents_named_only_in_the_text(self):
+        self.argus.hidden = {"INC-40"}
+        step = copy.deepcopy(EXAMPLE["steps"])
+        for text in ("INC-40", "see inc-40.", "Inc-0040", "INC 40", "INC_40", "(INC\u201140)", "\uff29\uff2e\uff23-\uff14\uff10", "INC-\u200b40", "INC-4\u200b0", "INC-\n40"):
+            step[0]["evidence"][0]["text"] = text
+            for change in ({"summary": text}, {"steps": copy.deepcopy(step)}, {"missing": [text]}, {"agent": text}):
+                with self.subTest(text=text, where=list(change)):
+                    self.assertEqual(self.run_main(**change), 3)
+                    self.assertIn("INC-40 is in blind review", self.output)
+        self.argus.hidden, self.argus.missing = set(), {"INC-41"}
+        self.assertEqual(self.run_main(summary="INC-41 as well"), 3)  # an unknown number is not a certain answer
+        self.assertEqual(self.run_main(summary="ZINC-41, INC-12345678901234, 41, principal 41"), 0)
+
+    def test_publishing_never_goes_back(self):
+        old, new = render.run_name(1), render.run_name(2)
+        for run in (new, old, new):
+            render.publish(self.dir, run, lambda: {"x": run.encode()})
+        self.assertEqual((os.readlink(self.dir / "current"), self.runs()), (new, [old, new]))
+        self.assertEqual([(self.dir / r / "x").read_text() for r in (old, new)], [old, new])
+        render.publish(self.dir, new, lambda: self.fail("a finished run is not built again"))
+
+    def test_publishing_survives_an_error_at_any_step(self):
+        """Every system call of publish() fails once; the same call again finishes the work."""
+        for i, name in enumerate(("rename", "symlink", "replace", "readlink", "write", *["fsync"] * 6)):
+            with self.subTest(name, i=i):
+                run, seen = render.run_name(i + 1), []
+                if name == "write":
+                    broken = mock.patch.object(render, "open", create=True, side_effect=OSError(28, "no space"))
+                else:
+                    real, skip = getattr(os, name), [max(i - 5, 0)]
+
+                    def f(*args, **kw):
+                        if skip[0] == 0:
+                            skip[0] = -1
+                            seen.append(1)
+                            raise OSError(28, "no space")
+                        skip[0] -= 1
+                        return real(*args, **kw)
+                    broken = mock.patch.object(render.os, name, f)
+                before = os.readlink(self.dir / "current") if i else None
+                with broken, self.assertRaises(OSError):
+                    render.publish(self.dir, run, lambda: {"a": b"1", "b": b"2"})
+                shown = os.readlink(self.dir / "current") if render.there(self.dir / "current") else None
+                self.assertIn(shown, (before, run))
+                if shown:
+                    self.assertEqual(len(list((self.dir / shown).iterdir())), 2)
+                render.publish(self.dir, run, lambda: {"a": b"1", "b": b"2"})
+                self.assertEqual((os.readlink(self.dir / "current"), self.names()), (run, ["a", "b"]))
+
+    def test_everything_is_synced_before_it_is_shown(self):
+        order, real = [], os.fsync
+
+        def note(name, f):
+            return lambda *a, **kw: (order.append(name), f(*a, **kw))[1]
+        out = self.dir / "new/INC-7"
+        with mock.patch.object(render.os, "fsync", lambda fd: (order.append(os.fstat(fd).st_ino), real(fd))), \
+                mock.patch.object(render.os, "rename", note("rename", os.rename)), mock.patch.object(render.os, "replace", note("replace", os.replace)):
+            render.publish(out, render.run_name(1), lambda: {"a": b"1"})
+        run = out / render.run_name(1)
+        ids = {p.stat().st_ino: n for p, n in ((run / "a", "file"), (run, "run"), (out, "out"), (out.parent, "parent"), (self.dir, "top"))}
+        order = [ids.get(x, x) for x in order]
+        self.assertEqual((sorted(order[:2]), order[2:]), (["parent", "top"], ["file", "run", "rename", "out", "replace", "out"]))
 
     def test_no_certain_answer_means_waiting(self):
         def closed():
@@ -200,8 +284,8 @@ class Files(unittest.TestCase):
                 self.assertEqual(self.run_main(title="x"), 0)
                 spoil()
                 self.assertEqual(self.run_main(), 3)
-                self.assertFalse((self.dir / "incident.html").exists())
-                self.assertIn("cannot make sure", (self.dir / "STATUS.txt").read_text())
+                self.assertEqual(self.names(), ["STATUS.txt", "report.json"])
+                self.assertIn("cannot make sure", (self.dir / "current/STATUS.txt").read_text())
 
     def test_plain_json_answers(self):
         self.argus.sse = False
@@ -216,15 +300,34 @@ class Files(unittest.TestCase):
                 with mock.patch.multiple(blind, **change):
                     self.assertEqual(self.run_main(title="x"), 3)
 
+    def test_server_that_sends_a_byte_at_a_time(self):
+        for drip in ("headers", "body"):
+            for self.argus.sse in (True, False):  # an event line without an end, a JSON body without an end
+                with self.subTest(drip, sse=self.argus.sse), mock.patch.object(blind, "SECONDS", 1):
+                    self.argus.drip, dropped, start = drip, self.argus.dropped, time.monotonic()
+                    self.assertEqual(self.run_main(title="x"), 3)
+                    self.assertLess(time.monotonic() - start, 3)
+                    self.assertIn("too slowly", self.output)
+                    end = time.monotonic() + 5
+                    while self.argus.dropped == dropped and time.monotonic() < end:
+                        time.sleep(0.02)
+                    self.assertEqual(self.argus.dropped, dropped + 1, "the connection is still open")
+
+    def test_answer_after_the_deadline_is_refused(self):
+        def late(client, incidents):
+            client.deadline = 0
+        with mock.patch.object(blind, "ask", late):
+            self.assertEqual(self.run_main(title="x"), 3)
+
     def test_report_about_another_incident(self):
         self.assertEqual(self.run_main("--incident", "INC-7", title="x"), 1)
-        self.assertEqual((self.names(), self.argus.asked), (["report.json"], []))
+        self.assertEqual((self.names(), self.argus.asked), (["STATUS.txt", "report.json"], []))
 
     def test_without_server_only_a_person_in_a_terminal(self):
         self.src.write_text(json.dumps(EXAMPLE), encoding="utf-8")
         argv = [sys.executable, "-B", str(HERE / "render.py"), "--without-server", str(self.src)]
         r = subprocess.run(argv, input=b"yes\n", stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        self.assertEqual((r.returncode, self.names()), (2, ["report.json"]))
+        self.assertEqual((r.returncode, self.runs()), (2, []))
         for word, code in (("no", 2), ("yes", 0)):
             ours, theirs = pty.openpty()
             p = subprocess.Popen(argv, stdin=theirs, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -234,32 +337,26 @@ class Files(unittest.TestCase):
             os.close(theirs)
         self.assertEqual((self.argus.asked, "incident.html" in self.names()), ([], True))
 
-    def test_rejected_rerun_does_not_leave_the_old_report(self):
+    def test_rejected_rerun_does_not_look_like_the_old_report(self):
         self.assertEqual(self.run_main(title="First run"), 0)
         self.assertEqual(self.run_main(extra=1), 1)
-        self.assertEqual(self.names(), ["previous", "report.json"])
-        self.assertIn("First run", (self.dir / "previous/incident.html").read_text(encoding="utf-8"))
+        self.assertEqual(self.names(), ["STATUS.txt", "report.json"])
+        self.assertIn("First run", (self.dir / self.runs()[0] / "incident.html").read_text(encoding="utf-8"))
 
-    def test_half_written_report_is_removed(self):
-        real, calls = render.write, []
-
-        def full_disk(path, body):
-            calls.append(path.name)
-            if path.name == "postmortem.md":
-                raise OSError("no space")
-            real(path, body)
-        with mock.patch.object(render, "write", full_disk):
-            self.assertEqual(self.run_main(title="x"), 4)
-        self.assertEqual((calls, self.names()), (["incident.html", "postmortem.md"], ["report.json"]))
+    def test_error_in_the_rendering_is_a_rejection(self):
+        with mock.patch.object(render, "to_md", side_effect=OverflowError):
+            self.assertEqual(self.run_main(title="x"), 1)
 
     def test_missing_source_changes_nothing(self):
         self.assertEqual(self.run_main(title="x"), 0)
         self.src.unlink()
         self.assertEqual(self.run_main(), 4)
-        self.assertEqual(self.names(), ["incident.html", "postmortem.md"])
+        self.assertEqual(len(self.runs()), 1)
 
     def test_huge_and_deep_files(self):
         self.src.write_text("[" * 200000)
+        self.assertEqual(self.run_main(), 1)
+        self.src.write_text('{"lang": ' + "9" * 3000000 + "}")  # minutes for int() before Python 3.11
         self.assertEqual(self.run_main(), 1)
         self.src.write_text(json.dumps(EXAMPLE) + " " * render.MAX_REPORT)
         self.assertEqual(self.run_main(), 1)
