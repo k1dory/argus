@@ -202,6 +202,7 @@ jobs:
           bash ./scripts/status_test.sh
           bash ./scripts/sigma_install_test.sh
           bash ./scripts/install_test.sh
+          bash ./scripts/argus_usage_test.sh
           bash ./scripts/upgrade_test.sh
           go test -count=1 ./.github/workflows/changelog_test.go
           go test -count=1 ./.github/workflows/registry_smoke_regression_test.go
