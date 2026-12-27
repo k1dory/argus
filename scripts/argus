@@ -17,7 +17,29 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-usage() { sed -n '2,15p' "$0"; exit 2; }
+usage() {
+  if [ "$(system_lang)" = ru ]; then
+    sed -n '2,15p' "$0"
+  else
+    cat <<'EOF'
+# argus — wrapper for the stack, as on the landing page:
+#   argus init [--analyst PROFILE] [--with-wazuh|--without-wazuh] [--no-up] [--adopt]
+#                                              → .env (600) with all secrets + make up
+#   argus quickstart                           → one-command demo: ready-made images, data, password
+#   argus rules test [--replay FILE [--decisions|--summary]] → rule tests / replay
+#   argus rules list
+#   argus rules sigma [core|core+|core++|all]  → SigmaHQ rules in rules.d/sigma (same command to update)
+#   argus replay FILE.ndjson                   → send events to the collector
+#   argus status                               → service health
+#   argus upgrade vX.Y.Z [--yes] [--adopt]     → switch to a release; run ./scripts/backup.sh first
+#                                                (--adopt: the volumes of the previous installation are known to be yours)
+# The Wazuh module (shipper, policyd, Management/SCA pages) is enabled
+# by --with-wazuh: .env gets ARGUS_INTEGRATION_WAZUH=1 and COMPOSE_PROFILES=wazuh;
+# without the flag, the terminal asks a question; outside a terminal the module is disabled.
+EOF
+  fi
+  exit 2
+}
 
 # comment_var — закомментировать строку KEY=… в .env (значение сохраняется для ручного включения).
 comment_var() {
