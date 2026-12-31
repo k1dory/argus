@@ -490,6 +490,13 @@ TXT
 }
 # <<< общий код
 
+# console_port — порт консоли на хосте: окружение, .env, 8443 (как в docker-compose.yml).
+console_port() {
+  local port="${ARGUS_CONSOLE_PORT:-}"
+  if [ -z "$port" ]; then port="$(env_get ARGUS_CONSOLE_PORT)"; fi
+  printf '%s' "${port:-8443}"
+}
+
 # profiles_with NAME — текущий COMPOSE_PROFILES из .env плюс NAME (без дублей);
 # profiles_without NAME — без него. Печатают новый список через запятую.
 current_profiles() { env_get COMPOSE_PROFILES | tr -d '[:space:]'; }
@@ -835,6 +842,14 @@ case "${1:-}" in
     case "${DOCKER_HOST:-$(docker context inspect --format '{{.Endpoints.docker.Host}}')}" in
       ssh://*|tcp://*) say "quickstart: Docker на другой машине — запустите команду там" "quickstart: Docker runs on another machine; run this command there" >&2; exit 1 ;;
     esac
+    console="$(console_port)"
+    if ! [[ $console =~ ^[1-9][0-9]{0,4}$ ]] || [ "$console" -gt 65535 ]; then
+      say "quickstart: ARGUS_CONSOLE_PORT=$console — нужен номер порта от 1 до 65535" "quickstart: ARGUS_CONSOLE_PORT=$console is not a port number from 1 to 65535" >&2; exit 1
+    fi
+    ports="8445 8089 8088 8090 5514 6514 3001 6060"
+    case " $ports " in *" $console "*)
+      say "quickstart: порт $console нужен самому ARGUS — выберите другой ARGUS_CONSOLE_PORT" "quickstart: ARGUS itself uses port $console. Choose another ARGUS_CONSOLE_PORT" >&2; exit 1 ;;
+    esac
     # Свой проект compose: рабочая установка из каталога argus — это проект argus, и без
     # отдельного имени демо пересоздало бы её контейнеры на её же томах.
     export COMPOSE_PROJECT_NAME=argus-demo
@@ -844,12 +859,20 @@ case "${1:-}" in
     lock_project
     if [ -z "$(docker ps -q --filter label=com.docker.compose.project=argus-demo)" ]; then
       busy=""
-      for port in 8443 8445 8089 8088 8090 5514 6514 3001 6060; do
+      for port in $console $ports; do
         if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then busy="$busy $port"; fi
       done
-      [ -z "$busy" ] || { say "quickstart: заняты порты:$busy — освободите их (возможно, ARGUS уже запущен)" "quickstart: ports in use:$busy. Free them first (is ARGUS already running?)" >&2; exit 1; }
+      hint_ru="" hint_en=""
+      case " $busy " in *" $console "*)
+        hint_ru="; другой порт консоли — ARGUS_CONSOLE_PORT=18443 ./scripts/argus quickstart"
+        hint_en=" To use another console port: ARGUS_CONSOLE_PORT=18443 ./scripts/argus quickstart" ;;
+      esac
+      [ -z "$busy" ] || { say "quickstart: заняты порты:$busy — освободите их (возможно, ARGUS уже запущен)$hint_ru" "quickstart: ports in use:$busy. Free them first (is ARGUS already running?)$hint_en" >&2; exit 1; }
     fi
     demo_env
+    # Выбранный порт запоминаем: второй запуск и docker compose без переменной берут его из .env.
+    if [ -n "${ARGUS_CONSOLE_PORT:-}" ]; then set_var ARGUS_CONSOLE_PORT "$console"; fi
+    export ARGUS_CONSOLE_PORT="$console"
     "$ROOT/scripts/argus" init --no-up --without-wazuh >/dev/null
     set_var CONSOLE_HOST localhost
     grep -qE '^ARGUS_IMAGE_PREFIX=.' .env || set_var ARGUS_IMAGE_PREFIX ghcr.io/k1dory/argus
@@ -882,7 +905,7 @@ case "${1:-}" in
     ready=0
     for _ in $(seq 1 90); do
       # Консоль открывается и без движка, но инцидентов тогда не будет.
-      if curl -kfsS --max-time 3 https://localhost:8443/api/version >/dev/null 2>&1 &&
+      if curl -kfsS --max-time 3 "https://localhost:$console/api/version" >/dev/null 2>&1 &&
         curl -fsS --max-time 3 http://localhost:8090/healthz >/dev/null 2>&1 &&
         curl -fsS --max-time 3 http://localhost:8088/healthz >/dev/null 2>&1; then ready=1; break; fi
       sleep 2
@@ -899,7 +922,7 @@ case "${1:-}" in
     # Учётку admin консоль создаёт при первом обращении к странице входа.
     pass=""; i=0
     while [ -z "$pass" ] && [ "$i" -lt 15 ]; do
-      curl -ksSo /dev/null --max-time 10 https://localhost:8443/login 2>/dev/null || true
+      curl -ksSo /dev/null --max-time 10 "https://localhost:$console/login" 2>/dev/null || true
       pass="$(docker compose exec -T web cat /data/admin-password.txt 2>/dev/null || true)"
       [ -n "$pass" ] || sleep 1
       i=$((i + 1))
@@ -907,11 +930,11 @@ case "${1:-}" in
     if [ -n "$pass" ]; then pass="$pass $(say "(при первом входе консоль попросит сменить)" "(the console asks you to change it on first login)")"
     else pass="$(say "тот, что вы задали" "the one you set")"; fi
     say "
-Готово: https://localhost:8443 (сертификат самоподписанный)
+Готово: https://localhost:$console (сертификат самоподписанный)
   логин:  admin
   пароль: $pass
 Инциденты появятся в течение минуты. Удалить всё: docker compose -p argus-demo down -v && rm .env" "
-Ready: https://localhost:8443 (self-signed certificate)
+Ready: https://localhost:$console (self-signed certificate)
   user:     admin
   password: $pass
 Incidents show up within a minute. Remove everything: docker compose -p argus-demo down -v && rm .env"
@@ -1024,7 +1047,7 @@ PY
     elif [ -f .env ]; then profiles="$(current_profiles)"
     else profiles=""; fi
     case ",${profiles//[[:space:]]/}," in *,wazuh,*) urls+=("http://localhost:8080/healthz") ;; esac
-    urls+=("https://localhost:8443/api/version")
+    urls+=("https://localhost:$(console_port)/api/version")
     for u in "${urls[@]}"; do
       printf '%-40s ' "$u"; curl -ksS --max-time 3 "$u" || echo "DOWN"; echo
     done

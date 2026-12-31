@@ -118,7 +118,9 @@ make demo                   # записанный трафик и неделя 
 
 Посмотреть продукт на демо-данных — `./scripts/argus quickstart`: готовые образы версии из
 реестра, `CONSOLE_HOST=localhost`, запись трафика и пароль консоли в конце. На каталог с уже
-настроенным `.env` команда не действует.
+настроенным `.env` команда не действует. Если порт 8443 занят, выберите другой:
+`ARGUS_CONSOLE_PORT=18443 ./scripts/argus quickstart` — порт запишется в `.env` и сохранится при
+повторном запуске.
 
 `install.sh` в корне репозитория скачивает последний выпуск в `./argus` и ставит ARGUS на готовых
 образах, без `make` и сборки; `--host ИМЯ` задаёт адрес консоли. С `--demo` вместо этого запускает
@@ -218,7 +220,7 @@ ClickHouse), `tmpfs` под `/tmp`, лимиты pid и памяти. ClickHouse
 
 | Порт | Что | Кому |
 |---|---|---|
-| `8443/tcp` | консоль, TLS (Caddy) | операторы, MCP по `ARGUS_API_TOKEN` |
+| `8443/tcp` | консоль, TLS (Caddy); порт на хосте меняет `ARGUS_CONSOLE_PORT` | операторы, MCP по `ARGUS_API_TOKEN` |
 | `8089/tcp` | `https://…/ingest/*` — вебхуки коллектора, TLS (Caddy → collector:8088) | k8s audit, GitLab, Harbor, Argo CD, NDJSON |
 | `5514/udp+tcp` | syslog CEF/LEEF | NGFW, EDR, Jenkins |
 | `6514/tcp` | syslog TLS (RFC 5425); включается `SYSLOG_TLS_ADDR=:6514` + сертификат в `./collector/certs` | NGFW с TLS, NXLog/Winlogbeat |
