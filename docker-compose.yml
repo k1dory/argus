@@ -559,7 +559,7 @@ services:
       OIDC_ISSUER: ${OIDC_ISSUER:-}
       OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
       OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
-      OIDC_REDIRECT_URL: ${OIDC_REDIRECT_URL:-https://localhost:8443/api/auth/oidc/callback}
+      OIDC_REDIRECT_URL: ${OIDC_REDIRECT_URL:-https://localhost:${ARGUS_CONSOLE_PORT:-8443}/api/auth/oidc/callback}
       OIDC_GROUPS_CLAIM: ${OIDC_GROUPS_CLAIM:-groups}
       OIDC_GROUP_ADMIN: ${OIDC_GROUP_ADMIN:-argus-admins}
       OIDC_GROUP_ANALYST: ${OIDC_GROUP_ANALYST:-argus-analysts}
@@ -685,7 +685,7 @@ services:
       - caddy-data:/data       # CA, сертификаты, access.log
       - caddy-config:/config   # autosave.json
     ports:
-      - "8443:8443"
+      - "${ARGUS_CONSOLE_PORT:-8443}:8443"
       - "${INGEST_BIND:-0.0.0.0}:8089:8089"
       - "${MCP_BIND:-127.0.0.1}:8445:8445"   # MCP для агентов за TLS (профиль mcp); наружу — MCP_BIND=0.0.0.0 + MCP_ALLOWED_NETS
     networks: [edge]

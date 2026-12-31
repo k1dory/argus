@@ -200,6 +200,7 @@ jobs:
           go test -count=1 ./scripts/telemetry_sync_test.go
           bash ./scripts/health_check_test.sh
           bash ./scripts/status_test.sh
+          bash ./scripts/quickstart_port_test.sh
           bash ./scripts/sigma_install_test.sh
           bash ./scripts/install_test.sh
           bash ./scripts/upgrade_test.sh
